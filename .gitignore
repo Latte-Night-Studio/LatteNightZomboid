@@ -1,0 +1,20 @@
+# Project Zomboid Mod Build Artifacts
+*.pak
+*.zip
+
+# IDE/Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.temp

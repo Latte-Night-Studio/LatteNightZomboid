@@ -1,0 +1,8 @@
+name=LatteNightZomboid
+id=LatteNightZomboid
+author=Latte-Night-Studio
+description=A Project Zomboid mod by Latte Night Studio
+version=1.0.0
+gameVersion=41.78
+poster=poster.png
+luaFile=LatteNightZomboid.lua
