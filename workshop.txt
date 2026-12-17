@@ -1,0 +1,5 @@
+version=1
+title=LatteNightZomboid
+description=A Project Zomboid mod by Latte Night Studio
+tags=
+visibility=public

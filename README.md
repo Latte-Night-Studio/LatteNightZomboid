@@ -2,26 +2,31 @@
 
 A Project Zomboid mod by Latte Night Studio.
 
-## Structure (Build 42)
+## Structure (Steam Workshop item)
 
-Build 42 uses a versioned mod structure. Files live in `common/` (shared across
-versions) and in a version folder such as `42/` which contains `mod.info`:
+The repository root is a Workshop item: it can be uploaded to Steam directly
+(in-game uploader or Steam Uploader tool). The mod itself lives in
+`Contents/mods/LatteNightZomboid/` with a versioned Build 42 layout:
 
 ```
 LatteNightZomboid/
-├── 42/                        # Build 42 specific files
-│   ├── mod.info               # Mod metadata (name, id, version, ...)
-│   └── media/
-│       └── lua/
-│           ├── client/
-│           │   └── LatteNightClient.lua   # Client-side code (auto-loaded)
-│           ├── server/
-│           │   └── LatteNightServer.lua   # Server-side code (auto-loaded)
-│           └── shared/
-│               └── LatteNightShared.lua   # Shared code (auto-loaded)
-├── common/                    # Assets shared by all game versions
-│   └── media/
-└── README.md
+├── workshop.txt               # Steam Workshop metadata
+├── preview.png                # 512x512 preview image
+└── Contents/
+    └── mods/
+        └── LatteNightZomboid/
+            ├── 42/                        # Build 42 specific files
+            │   ├── mod.info               # Mod metadata
+            │   └── media/
+            │       └── lua/
+            │           ├── client/
+            │           │   └── LatteNightClient.lua   # auto-loaded
+            │           ├── server/
+            │           │   └── LatteNightServer.lua   # auto-loaded
+            │           └── shared/
+            │               └── LatteNightShared.lua   # auto-loaded
+            └── common/                    # Assets shared by all versions
+                └── media/
 ```
 
 Lua files under `media/lua/client`, `media/lua/server` and `media/lua/shared`
@@ -33,8 +38,8 @@ Other asset folders can be added inside `42/media/` (or `common/media/`) as need
 ## Installation
 
 Copy the whole `LatteNightZomboid` folder to:
-- Windows: `C:\Users\<you>\Zomboid\mods\`
-- Linux: `~/.local/share/Zomboid/Mods/`
+- Windows: `C:\Users\<you>\Zomboid\Workshop\` (recommended for development)
+- Or publish to Steam Workshop via the in-game uploader / Steam Uploader tool.
 
 Then enable the mod in the main menu: **Mods** -> tick the mod -> **Accept**.
 
