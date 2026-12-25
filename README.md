@@ -1,54 +1,61 @@
 # LatteNightZomboid
 
-A Project Zomboid mod by Latte Night Studio.
+Українська локалізація **Project Zomboid (Build 42)** від Latte Night Studio.
 
-## Structure (Steam Workshop item)
+Повний переклад гри створено з нуля за власним глосарієм: інтерфейс, предмети, рецепти, навички, радіо- й телепередачі, друковані матеріали, підказки та інші тексти. Під час перекладу збережено плейсхолдери, теги, переноси рядків та оригінальне форматування.
 
-The repository root is a Workshop item: it can be uploaded to Steam directly
-(in-game uploader or Steam Uploader tool). The mod itself lives in
-`Contents/mods/LatteNightZomboid/` with a versioned Build 42 layout:
+## Стан локалізації
+
+- Перекладено всі **43 файли** з `Translate/EN` (понад 47 000 рядків).
+- Кожен файл перевірено валідатором `pztrans validate`: **0 помилок**.
+- Попередження валідатора стосуються лише рядків, які мають залишатися ідентичними оригіналу: звукових і музичних маркерів, тегів, назв брендів та порожніх рядків.
+
+## Структура
+
+Репозиторій є елементом Steam Workshop зі стабільним ID **3847618314**.
 
 ```
 LatteNightZomboid/
-├── workshop.txt               # Steam Workshop metadata
-├── preview.png                # 512x512 preview image
+├── workshop.txt                 # Метадані Steam Workshop
+├── preview.png                  # Зображення мода, 256×256
+├── README.md
 └── Contents/
     └── mods/
         └── LatteNightZomboid/
-            ├── 42/                        # Build 42 specific files
-            │   ├── mod.info               # Mod metadata
+            ├── 42/
+            │   ├── mod.info     # Метадані мода для Build 42
             │   └── media/
             │       └── lua/
             │           ├── client/
-            │           │   └── LatteNightClient.lua   # auto-loaded
             │           ├── server/
-            │           │   └── LatteNightServer.lua   # auto-loaded
             │           └── shared/
-            │               └── LatteNightShared.lua   # auto-loaded
-            └── common/                    # Assets shared by all versions
+            │               ├── LatteNightShared.lua
+            │               └── Translate/
+            │                   └── UA/   # Українські файли перекладу
+            └── common/
                 └── media/
 ```
 
-Lua files under `media/lua/client`, `media/lua/server` and `media/lua/shared`
-are loaded automatically by the game - no manifest entry needed.
+## Встановлення
 
-Other asset folders can be added inside `42/media/` (or `common/media/`) as needed:
-`scripts/`, `textures/`, `models_X/`, `maps/`, `ui/`, `sound/`, etc.
+1. Підпишіться на мод у Steam Workshop або скопіюйте теку `LatteNightZomboid` до:
+   `C:\Users\<користувач>\Zomboid\Workshop\`
+2. У грі відкрийте **Mods**, увімкніть **LatteNightZomboid** і натисніть **Accept**.
+3. Виберіть українську мову в налаштуваннях гри.
 
-## Installation
+## Принципи перекладу
 
-Copy the whole `LatteNightZomboid` folder to:
-- Windows: `C:\Users\<you>\Zomboid\Workshop\` (recommended for development)
-- Or publish to Steam Workshop via the in-game uploader / Steam Uploader tool.
+- Звертання до гравця — неформальне («ти»).
+- Термінологія уніфікована відповідно до глосарію проєкту.
+- Власні назви передаються українською кирилицею; назви брендів, станцій та окремих медіа можуть зберігатися латиницею.
+- Службові маркери (`<bzzt>`, `<LINE>`, `[img=music]`, `%1`, `%%` тощо) зберігаються без змін.
 
-Then enable the mod in the main menu: **Mods** -> tick the mod -> **Accept**.
+## Розробка
 
-## Development notes
+- `mod.info` має розташовуватися всередині теки версії (`42/`), а не в корені мода.
+- Назви тек залишайте в нижньому регістрі (`common`, а не `Common`) для сумісності з Linux.
+- Після зміни файлів перекладу перевіряйте їх валідатором і синхронізуйте з локальною копією Workshop.
 
-- `mod.info` must live inside the version folder (`42/`), not at the mod root.
-- `versionMin` / `versionMax` declare supported game versions.
-- Keep folder names lowercase (`common`, not `Common`) for Linux compatibility.
-
-## License
+## Ліцензія
 
 MIT License

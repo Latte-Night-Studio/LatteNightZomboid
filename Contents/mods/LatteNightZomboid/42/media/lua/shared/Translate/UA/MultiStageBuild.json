@@ -1,0 +1,22 @@
+{
+  "MultiStageBuild_CreateWoodenWall_1": "Спорудити хистку дерев'яну стіну",
+  "MultiStageBuild_UpgradeWoodenWall_1To2": "Покращити до дерев'яної стіни",
+  "MultiStageBuild_CreateWoodenWall_2": "Спорудити дерев'яну стіну",
+  "MultiStageBuild_UpgradeWoodenWall_1To3": "Покращити до міцної дерев'яної стіни",
+  "MultiStageBuild_UpgradeWoodenWall_2To3": "Покращити до міцної дерев'яної стіни",
+  "MultiStageBuild_CreateWoodenWall_3": "Спорудити міцну дерев'яну стіну",
+  "MultiStageBuild_CreateWoodenWindow_1": "Спорудити хистке дерев'яне вікно",
+  "MultiStageBuild_UpgradeWoodenWindow_1To2": "Покращити до дерев'яного вікна",
+  "MultiStageBuild_CreateWoodenWindow_2": "Спорудити дерев'яне вікно",
+  "MultiStageBuild_UpgradeWoodenWindow_1To3": "Покращити до міцного дерев'яного вікна",
+  "MultiStageBuild_UpgradeWoodenWindow_2To3": "Покращити до міцного дерев'яного вікна",
+  "MultiStageBuild_CreateWoodenWindow_3": "Спорудити міцне дерев'яне вікно",
+  "MultiStageBuild_CreateMetalWall_1": "Спорудити металеву стіну",
+  "MultiStageBuild_UpgradeMetalWall_1To2": "Покращити до міцної металевої стіни",
+  "MultiStageBuild_CreateMetalWall_2": "Спорудити міцну металеву стіну",
+  "MultiStageBuild_CreateMetalWindow_1": "Спорудити металеве вікно",
+  "MultiStageBuild_UpgradeMetalWindow_1To2": "Покращити до міцного металевого вікна",
+  "MultiStageBuild_CreateMetalWindow_2": "Спорудити міцне металеве вікно",
+  "MultiStageBuild_UpgradeWoodenDoorFrame_1To2": "Покращити до стійкої дерев'яної дверної рами",
+  "MultiStageBuild_UpgradeWoodenDoorFrame_2To3": "Покращити до міцної дерев'яної дверної рами"
+}
