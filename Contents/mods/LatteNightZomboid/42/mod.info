@@ -1,7 +1,7 @@
-name=LatteNightZomboid
+name=Latte Night: Основа
 id=LatteNightZomboid
 author=Latte-Night-Studio
-description=Українська локалізація Project Zomboid (Build 42) від Latte Night Studio.
+description=Спільна основа для підмодів Latte Night Studio (Project Zomboid Build 42).
 modversion=1.0.0
 versionMin=42.0
 versionMax=42.99

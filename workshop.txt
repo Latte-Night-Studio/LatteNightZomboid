@@ -1,8 +1,8 @@
 version=1
 workshopid=3847618314
 title=LatteNightZomboid
-description=Повна українська локалізація Project Zomboid (Build 42) від Latte Night Studio.
+description=Збірка підмодів для Project Zomboid (Build 42) від Latte Night Studio: українська локалізація та статистика персонажа.
 
-Знайшли помилку чи неточність у перекладі? Повідомте нам — ми виправимо.
+Підмоди вмикаються окремо у списку модів гри. Знайшли помилку чи неточність у перекладі? Повідомте нам — ми виправимо.
 tags=Translation
 visibility=public
