@@ -1,6 +1,6 @@
 -- LatteNightHealthWidget
--- Standalone health-only HUD widget for the LatteNightZomboidStats submod.
--- Uses vanilla Project Zomboid Build 42 UI, health and translation APIs.
+-- Standalone health and endurance HUD widget for the LatteNightZomboidStats submod.
+-- Uses vanilla Project Zomboid Build 42 UI, character stats and translation APIs.
 
 require "ISUI/ISPanel"
 
@@ -9,6 +9,7 @@ LatteNightHealthWidget = ISPanel:derive("LatteNightHealthWidget")
 local UI_PADDING = 8
 local BAR_HEIGHT = 12
 local ROW_SPACING = 2
+local SECTION_GAP = 6
 
 local TITLE_COLOR = { r = 0.95, g = 0.82, b = 0.66, a = 1.0 }
 local BAR_BG_COLOR = { r = 0.12, g = 0.12, b = 0.13, a = 0.9 }
@@ -25,6 +26,14 @@ local function getHealthColor(health)
     local r = 0.95 - 0.58 * frac
     local g = 0.25 + 0.62 * frac
     local b = 0.20 + 0.05 * frac
+    return r, g, b
+end
+
+local function getEnduranceColor(endurance)
+    local frac = clamp01(endurance / 100)
+    local r = 0.90 - 0.58 * frac
+    local g = 0.30 + 0.48 * frac
+    local b = 0.25 + 0.70 * frac
     return r, g, b
 end
 
@@ -115,6 +124,7 @@ function LatteNightHealthWidget:new(x, y, width, player)
     o.borderColor = { r = 0.60, g = 0.48, b = 0.36, a = 0.9 }
 
     o.health = 100
+    o.endurance = 100
     o.statusKey = "IGUI_health_ok"
     o.damagedParts = {}
     o.lineHeight = getTextManager():getFontHeight(UIFont.Small) + 2
@@ -137,7 +147,10 @@ function LatteNightHealthWidget:updateHeight()
             y = y + ROW_SPACING
         end
     end
-    self:setHeight(math.max(60, y + UI_PADDING - ROW_SPACING))
+    y = y + SECTION_GAP
+    y = y + self.lineHeight
+    y = y + BAR_HEIGHT
+    self:setHeight(math.max(90, y + UI_PADDING - ROW_SPACING))
 end
 
 function LatteNightHealthWidget:update()
@@ -147,6 +160,7 @@ function LatteNightHealthWidget:update()
     self.player = player
     self.damagedParts = {}
     self.health = 0
+    self.endurance = 0
     self.statusKey = "IGUI_health_Deceased"
     self.lineHeight = getTextManager():getFontHeight(UIFont.Small) + 2
 
@@ -159,6 +173,16 @@ function LatteNightHealthWidget:update()
         local health = bodyDamage:getHealth() or 0
         self.health = clamp01(health / 100) * 100
         self.statusKey = getHealthStatusKey(self.health)
+
+        local enduranceStat = CharacterStat.ENDURANCE
+        local rawEndurance = player:getStats():get(enduranceStat)
+        if rawEndurance then
+            local minEndurance = enduranceStat:getMinimumValue() or 0
+            local maxEndurance = enduranceStat:getMaximumValue() or 1
+            if maxEndurance > minEndurance then
+                self.endurance = clamp01((rawEndurance - minEndurance) / (maxEndurance - minEndurance)) * 100
+            end
+        end
 
         local bodyParts = bodyDamage:getBodyParts()
         if bodyParts then
@@ -224,4 +248,17 @@ function LatteNightHealthWidget:render()
             y = y + ROW_SPACING
         end
     end
+
+    y = y + SECTION_GAP
+    local er, eg, eb = getEnduranceColor(self.endurance)
+    self:drawText(getText("IGUI_StatsAndBody_Endurance"), x, y, TITLE_COLOR.r, TITLE_COLOR.g, TITLE_COLOR.b, TITLE_COLOR.a, font)
+    self:drawTextRight(string.format("%d%%", math.floor(self.endurance + 0.5)), self.width - UI_PADDING, y, er, eg, eb, 1, font)
+    y = y + self.lineHeight
+
+    self:drawRect(x, y, contentWidth, BAR_HEIGHT, BAR_BG_COLOR.a, BAR_BG_COLOR.r, BAR_BG_COLOR.g, BAR_BG_COLOR.b)
+    if self.endurance > 0 then
+        local fillWidth = math.max(1, math.floor(contentWidth * clamp01(self.endurance / 100)))
+        self:drawRect(x, y, fillWidth, BAR_HEIGHT, 1, er, eg, eb)
+    end
+    self:drawRectBorder(x, y, contentWidth, BAR_HEIGHT, 0.75, 0.35, 0.35, 0.38)
 end

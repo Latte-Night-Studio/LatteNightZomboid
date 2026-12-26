@@ -1,6 +1,6 @@
 -- LatteNightZomboidStats Client Entry Point
 -- Character statistics submod for Project Zomboid Build 42.
--- Currently provides the standalone health widget only.
+-- Currently provides the standalone health and endurance widget only.
 
 require "LatteNightHealthWidget"
 
