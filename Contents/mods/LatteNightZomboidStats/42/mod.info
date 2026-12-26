@@ -1,8 +1,8 @@
 name=Latte Night: Статистика персонажа
 id=LatteNightZomboidStats
 author=Latte-Night-Studio
-description=Підмод статистики персонажа для Project Zomboid (Build 42) від Latte Night Studio.
-modversion=0.1.0
+description=Підмод статистики персонажа для Project Zomboid (Build 42) від Latte Night Studio. Додає окремий віджет здоров'я.
+modversion=0.2.0
 versionMin=42.0
 versionMax=42.99
 require=LatteNightZomboid
