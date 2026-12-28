@@ -1,7 +1,7 @@
 name=Latte Night: Основа
 id=LatteNightZomboid
 author=Latte-Night-Studio
-description=Спільна основа для підмодів Latte Night Studio (Project Zomboid Build 42).
+description=Спільна основа для підмодів Latte Night Studio для Project Zomboid (Build 42): єдиний модуль, від якого залежать локалізація, HUD статистики та реалістична вага предметів.
 modversion=1.0.0
 versionMin=42.0
 versionMax=42.99
