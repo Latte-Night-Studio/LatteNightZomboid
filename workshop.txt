@@ -1,8 +1,6 @@
 version=1
-workshopid=3847618314
+id=3847618314
 title=LatteNightZomboid
 description=Збірка підмодів для Project Zomboid (Build 42) від Latte Night Studio: українська локалізація, налаштовуваний HUD статистики персонажа (здоров'я, травми, витривалість, базові потреби, стан, температура й вологість, активні ефекти) та реалістична вага 5 093 ванільних предметів.
-
-Підмоди вмикаються окремо у списку модів гри. Знайшли помилку чи неточність у перекладі? Повідомте нам — ми виправимо.
-tags=Translation
+tags=Build 42;Balance;Framework;Hardmode;Interface;Language/Translation;Misc;Multiplayer;Realistic;QoL;WIP
 visibility=public
