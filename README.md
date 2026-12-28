@@ -128,6 +128,23 @@ LatteNightZomboid/
 - Локалізація залишається в окремому підмоді `LatteNightZomboidUA`: код підмоду статистики не містить українських рядків, а звертається до ванільних ключів `getText` і власних ключів `UI_LNS_*`; вбудовані англійські рядки в `LatteNightStatsText.lua` є лише запасним варіантом.
 - Службові маркери (`<bzzt>`, `<LINE>`, `[img=music]`, `%1`, `%%` тощо) зберігаються без змін.
 
+### CLI розробника (`dev/lnz.py`)
+
+Невеликий інструмент без зовнішніх залежностей (лише Python 3). Корінь репозиторію
+визначається автоматично; шлях до гри береться з `--game-dir` або змінної `PZ_GAME_DIR`,
+тека користувача — з `--zomboid-dir`/`PZ_USER_DIR` (типово `~/Zomboid`).
+
+```sh
+python3 dev/lnz.py validate     # структура, mod.info, граф require, усі JSON перекладу
+python3 dev/lnz.py install      # symlink підмодів у <Zomboid>/mods (--copy щоб копіювати)
+python3 dev/lnz.py uninstall    # прибрати їх назад
+python3 dev/lnz.py weights      # перевірка weights.csv: кількість, нулі, викиди, дублікати
+python3 dev/lnz.py server --game-dir <ProjectZomboid>   # headless-сервер + розбір логу
+python3 dev/lnz.py package --zip                        # зібрати теку для завантаження у Workshop
+```
+
+`validate` і `server` повертають ненульовий код при помилці — зручно для CI.
+
 ## Ліцензія
 
 MIT License
