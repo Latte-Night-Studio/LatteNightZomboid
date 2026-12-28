@@ -11,8 +11,9 @@
 | Latte Night: Основа | `LatteNightZomboid` | Базова основа для підмодів |
 | Latte Night: Українська локалізація | `LatteNightZomboidUA` | Повний український переклад гри |
 | Latte Night: Статистика персонажа | `LatteNightZomboidStats` | Налаштовуваний HUD статистики персонажа |
+| Latte Night: Реалістична вага предметів | `LatteNightZomboidWeights` | Реалістична вага ванільних предметів |
 
-Підмоди локалізації та статистики залежать від основи (`require=LatteNightZomboid`).
+Підмоди локалізації, статистики та реалістичної ваги залежать від основи (`require=LatteNightZomboid`).
 
 ## Стан локалізації
 
@@ -58,13 +59,12 @@
 
 ## Коригування ваги предметів
 
-Файл `weights_review.csv` (UTF-8 з BOM, роздільник `;`) містить усі **5 093** ванільні предмети Project Zomboid Build 42 для майбутнього підмоду реалістичної ваги. Колонки: `item_id`, `name_en`, `name_ua`, `category`, `current_weight_kg`, `recommended_weight_kg`, `final_weight_kg`, `note`.
+Підмод `LatteNightZomboidWeights` застосовує затверджені реалістичні ваги до всіх **5 093** ванільних предметів Project Zomboid Build 42 (змінено 5 001 значення відносно ванілі, зокрема 165 предметів отримали вагу 0 кг).
 
-- Для 1 440 предметів запропоновано реалістичнішу вагу; решта 3 653 залишені без змін, бо ванільні значення вже виглядають правдоподібно.
-- Виправлено 559 предметів без явної ваги (гра за замовчуванням рахує їх як 1 кг), приховані візуальні overlays (0 кг), меблі-заглушки `Mov_*` (0,5 кг), речі для їжі/напоїв, одяг, контейнери, броню, боєприпаси, вибухівку та інші явні відхилення.
-- Колонка `final_weight_kg` навмисно порожня для ручного заповнення; у `note` вказано причину рекомендації.
-
-Підмод, який застосує ці ваги в грі, буде створено після затвердження списку.
+- Таблиця ваг згенерована з `weights.csv` і лежить у `LatteNightWeights.lua`.
+- Ваги встановлюються через `ScriptManager.instance:getItem(fullType):setActualWeight(weight)` під час завантаження спільних Lua-скриптів, а також повторно на `OnGameStart` / `OnServerStarted` як запасний варіант.
+- На `OnGameStart` вага також оновлюється для предметів в інвентарях гравців (крім предметів із власною вагою).
+- `weights.csv` (UTF-8, роздільник `;`, десятковий роздільник — кома) — фінальна таблиця `item_id;final_weight_kg`; `weights_review.csv` — розширений огляд із назвами, категоріями та поточною вагою.
 
 ## Структура
 
@@ -74,7 +74,8 @@
 LatteNightZomboid/
 ├── workshop.txt                 # Метадані Steam Workshop
 ├── preview.png                  # Зображення мода, 256×256
-├── weights_review.csv           # Чернетка реалістичної ваги предметів
+├── weights.csv                  # Фінальні ваги предметів
+├── weights_review.csv           # Розширений огляд ваг
 ├── README.md
 └── Contents/
     └── mods/
@@ -91,17 +92,22 @@ LatteNightZomboid/
         │       └── media/lua/shared/Translate/UA/
         │           ├── ...                 # 43 ванільні файли перекладу
         │           └── UI.json             # також власні ключі UI_LNS_* для HUD
-        └── LatteNightZomboidStats/           # статистика персонажа
+        ├── LatteNightZomboidStats/           # статистика персонажа
+        │   └── 42/
+        │       ├── mod.info
+        │       └── media/lua/client/
+        │           ├── LatteNightHealthWidget.lua
+        │           ├── LatteNightStatsClient.lua
+        │           ├── LatteNightStatsConfig.lua
+        │           ├── LatteNightStatsProviders.lua
+        │           ├── LatteNightStatsSettingsPanel.lua
+        │           ├── LatteNightStatsText.lua
+        │           └── LatteNightStatsTooltip.lua
+        └── LatteNightZomboidWeights/         # реалістична вага предметів
             └── 42/
                 ├── mod.info
-                └── media/lua/client/
-                    ├── LatteNightHealthWidget.lua
-                    ├── LatteNightStatsClient.lua
-                    ├── LatteNightStatsConfig.lua
-                    ├── LatteNightStatsProviders.lua
-                    ├── LatteNightStatsSettingsPanel.lua
-                    ├── LatteNightStatsText.lua
-                    └── LatteNightStatsTooltip.lua
+                └── media/lua/shared/
+                    └── LatteNightWeights.lua
 ```
 
 ## Встановлення
@@ -110,7 +116,8 @@ LatteNightZomboid/
    `C:\Users\<користувач>\Zomboid\Workshop\`
 2. У грі відкрийте **Mods**, увімкніть **Latte Night: Основа** та потрібні підмоди:
    - **Latte Night: Українська локалізація** — для українського перекладу;
-   - **Latte Night: Статистика персонажа** — для HUD статистики.
+   - **Latte Night: Статистика персонажа** — для HUD статистики;
+   - **Latte Night: Реалістична вага предметів** — для реалістичної ваги ванільних предметів.
 3. Натисніть **Accept** і виберіть українську мову в налаштуваннях гри.
 
 ## Розробка
