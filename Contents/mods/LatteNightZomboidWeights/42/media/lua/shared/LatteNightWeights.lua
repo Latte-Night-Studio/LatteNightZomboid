@@ -10,7 +10,7 @@ end
 LatteNightWeights = LatteNightWeights or {}
 LatteNightWeights.loaded = true
 LatteNightWeights.modName = "LatteNightZomboidWeights"
-LatteNightWeights.version = "1.0.0"
+LatteNightWeights.version = "1.0.1"
 LatteNightWeights.weights = {
     ["Base.3030Box"] = 0.465,
     ["Base.3030Bullets"] = 0.022,
