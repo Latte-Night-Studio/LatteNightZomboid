@@ -1,0 +1,8 @@
+name=Latte Night: Усі підмоди
+id=LatteNightZomboidAll
+author=Latte-Night-Studio
+description=Мета-підмод, який вмикає всю збірку Latte Night однією дією: основу, українську локалізацію, HUD статистики персонажа та реалістичну вагу предметів. Власного вмісту не додає.
+modversion=1.0.0
+versionMin=42.0
+versionMax=42.99
+require=LatteNightZomboid,LatteNightZomboidUA,LatteNightZomboidStats,LatteNightZomboidWeights
