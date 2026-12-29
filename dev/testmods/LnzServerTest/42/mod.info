@@ -1,0 +1,5 @@
+name=LNZ server test
+id=LnzServerTest
+author=Latte-Night-Studio
+description=Development only: run by dev/lnz.py server.
+modversion=1

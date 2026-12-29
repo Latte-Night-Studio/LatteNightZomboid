@@ -1,492 +1,807 @@
 #!/usr/bin/env python3
-"""lnz - development CLI for the LatteNightZomboid mod collection.
+"""lnz - test the LatteNightZomboid submods without clicking through the game.
 
-A small, dependency-free helper for working on the four submods in this
-repository. It knows nothing machine-specific: the repository root is found
-from this file's location, the game install is taken from --game-dir or the
-PZ_GAME_DIR environment variable, and the user data folder defaults to
-~/Zomboid (override with --zomboid-dir or PZ_USER_DIR).
+  check       Seconds. Structure, translations against the game's English files,
+              textures, characters the game's Lua compiler breaks.
+  server      About a minute. Runs the real dedicated server with the submods
+              and has it read the item weights back.
+  client      About two minutes. Runs the real game on an invisible screen, puts
+              the stats HUD through its states and saves screenshots.
+  test        check + server + client.
+  selftest    Plants defects and makes sure the tests above notice them.
 
-Commands
-  validate     Check structure, mod.info, the require graph and every
-               translation JSON file. Exit non-zero if anything is broken.
-  install      Symlink (default) or copy the submods into <zomboid>/mods so
-               the game loads them straight from this working tree.
-  uninstall    Remove those links/copies again.
-  weights      Sanity-check weights.csv: counts, zero weights, outliers,
-               duplicates and parse errors.
-  server       Run the dedicated server headless with the submods enabled,
-               then summarise the log (loaded mods, init lines, Lua errors).
-  package      Assemble the Steam Workshop upload folder (and optionally a zip),
-               leaving development-only files behind.
+  weights     Sanity-check weights.csv.
+  install     Link (or copy) the submods into <zomboid>/mods to play with them.
+  uninstall   Remove them again.
+  package     Assemble the Steam Workshop upload folder.
 
-Run `lnz.py <command> --help` for per-command options.
+Game runs use a user folder of their own under build/run, so saves, settings and
+mods in ~/Zomboid are not touched. --ref tests another git revision, which is how
+to see that a test fails on the version that had the bug.
+
+The game is found through Steam; override with --game-dir or PZ_GAME_DIR.
+`server` and `client` need Linux; `client` also needs kwin_wayland, Xwayland,
+dbus-run-session and xdotool. Everything else needs only Python 3.
 """
 
 import argparse
+import csv
+import io
+import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
-import json
-import csv
+import tarfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-MODS_DIR = REPO / "Contents" / "mods"
+MODS = REPO / "Contents" / "mods"
+BUILD = REPO / "build"
+TESTMODS = REPO / "dev" / "testmods"
+COPY_MARK = ".lnz-copy"
 
-# ANSI colours, disabled when stdout is not a tty or NO_COLOR is set.
-_TTY = sys.stdout.isatty() and "NO_COLOR" not in os.environ
-
-
-def _c(code, text):
-    return f"\033[{code}m{text}\033[0m" if _TTY else text
-
-
-def ok(text):
-    return _c("32", text)
+COLOUR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+STYLES = {"ok": "32", "warn": "33", "known": "33", "FAIL": "31", "bold": "1"}
 
 
-def warn(text):
-    return _c("33", text)
+def paint(style, text):
+    return f"\033[{STYLES[style]}m{text}\033[0m" if COLOUR else text
 
 
-def err(text):
-    return _c("31", text)
+class Report:
+    """Collects results. Only a FAIL makes the command fail."""
 
+    def __init__(self, title):
+        self.fails, self.known = [], []
+        print(paint("bold", f"\n{title}"))
 
-def bold(text):
-    return _c("1", text)
+    def add(self, status, text):
+        if status == "FAIL":
+            self.fails.append(text)
+        elif status == "known":
+            self.known.append(text)
+        print(f"  {paint(status, status.ljust(5))} {text}")
 
+    def ok(self, text):
+        self.add("ok", text)
 
-class Tally:
-    """Counts problems so commands can share one exit convention."""
+    def warn(self, text):
+        self.add("warn", text)
 
-    def __init__(self):
-        self.errors = 0
-        self.warnings = 0
+    def fail(self, text):
+        self.add("FAIL", text)
 
-    def error(self, msg):
-        self.errors += 1
-        print(f"  {err('ERROR')} {msg}")
-
-    def warn(self, msg):
-        self.warnings += 1
-        print(f"  {warn('WARN')}  {msg}")
-
-    def ok(self, msg):
-        print(f"  {ok('OK')}    {msg}")
-
-    def summary(self):
-        print()
-        if self.errors:
-            print(err(f"{self.errors} error(s), {self.warnings} warning(s)"))
-        elif self.warnings:
-            print(warn(f"0 errors, {self.warnings} warning(s)"))
+    def finish(self):
+        if self.fails:
+            print(paint("FAIL", f"  {len(self.fails)} failed"))
         else:
-            print(ok("All good."))
-        return 1 if self.errors else 0
+            tail = f", {len(self.known)} known problem(s)" if self.known else ""
+            print(paint("ok", "  passed") + tail)
+        return 1 if self.fails else 0
 
 
-def discover_submods():
-    """Return {id: version_dir} for every submod folder in the repo."""
-    result = {}
-    if not MODS_DIR.is_dir():
-        return result
-    for mod in sorted(MODS_DIR.iterdir()):
-        if not mod.is_dir():
-            continue
-        # A submod has exactly one version folder (e.g. 42/) holding mod.info.
-        for ver in sorted(mod.iterdir()):
-            if ver.is_dir() and (ver / "mod.info").is_file():
-                result[mod.name] = ver
-                break
-    return result
+# --------------------------------------------------------------------------- #
+# finding things
+# --------------------------------------------------------------------------- #
+def find_game(args):
+    """The folder that holds media/ and projectzomboid.jar, or None."""
+    roots = []
+    explicit = getattr(args, "game_dir", None) or os.environ.get("PZ_GAME_DIR")
+    if explicit:
+        roots.append(Path(explicit).expanduser())
+    else:
+        steams = [Path.home() / ".local/share/Steam", Path.home() / ".steam/steam",
+                  Path("C:/Program Files (x86)/Steam")]
+        for steam in steams:
+            libraries = steam / "steamapps" / "libraryfolders.vdf"
+            if libraries.is_file():
+                text = libraries.read_text(encoding="utf-8", errors="replace")
+                for path in re.findall(r'"path"\s+"([^"]+)"', text):
+                    roots.append(Path(path.replace("\\\\", "/"))
+                                 / "steamapps/common/ProjectZomboid")
+    for root in roots:
+        for folder in (root, root / "projectzomboid"):
+            if (folder / "media" / "lua").is_dir():
+                return folder
+    return None
 
 
-def parse_mod_info(path):
+def need_game(args):
+    game = find_game(args)
+    if not game:
+        sys.exit("Project Zomboid was not found. Pass --game-dir or set PZ_GAME_DIR.")
+    return game
+
+
+def submods(mods):
+    """{id: version folder} for every submod."""
+    found = {}
+    for info in sorted(mods.glob("*/*/mod.info")):
+        found.setdefault(info.parent.parent.name, info.parent)
+    return found
+
+
+def read_info(version_dir):
     info = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        info[key.strip()] = value.strip()
+    for line in (version_dir / "mod.info").read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            info[key.strip()] = value.strip()
     return info
 
 
+def load_order(mods):
+    """Submod ids with every requirement ahead of the submod that needs it."""
+    needs = {mod: [d.strip().lstrip("\\") for d in read_info(folder).get("require", "").split(",")]
+             for mod, folder in submods(mods).items()}
+    order = []
+
+    def visit(mod):
+        if mod in needs and mod not in order:
+            for dep in needs[mod]:
+                if dep != mod:
+                    visit(dep)
+            if mod not in order:
+                order.append(mod)
+
+    for mod in needs:
+        visit(mod)
+    return order
+
+
+def fresh_dir(path):
+    """An empty folder under build/, the only place this tool wipes freely."""
+    path = path.resolve()
+    if BUILD.resolve() not in path.parents:
+        sys.exit(f"refusing to clear {path}: it is not under {BUILD}")
+    if path.exists():
+        shutil.rmtree(path)
+    path.mkdir(parents=True)
+    return path
+
+
+def mods_under_test(args):
+    """The working tree's submods, or those of --ref unpacked under build/."""
+    ref = getattr(args, "ref", None)
+    if not ref:
+        return MODS
+    data = subprocess.run(["git", "-C", str(REPO), "archive", ref, "Contents/mods"],
+                          check=True, stdout=subprocess.PIPE).stdout
+    target = fresh_dir(BUILD / "ref")
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        tar.extractall(target, filter="data")
+    print(f"Testing revision {ref}")
+    return target / "Contents" / "mods"
+
+
 # --------------------------------------------------------------------------- #
-# validate
+# check
 # --------------------------------------------------------------------------- #
-def cmd_validate(args):
-    print(bold("Validating LatteNightZomboid\n"))
-    t = Tally()
-    submods = discover_submods()
-    if not submods:
-        t.error(f"no submods found under {MODS_DIR}")
-        return t.summary()
+def load_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
 
-    ids = set(submods)
-    for mod_id, ver in submods.items():
-        info = parse_mod_info(ver / "mod.info")
-        # Required keys.
-        for key in ("name", "id", "modversion"):
-            if not info.get(key):
-                t.error(f"{mod_id}: mod.info is missing '{key}='")
-        # id must match the folder name (the game keys mods by id).
-        if info.get("id") and info["id"] != mod_id:
-            t.error(f"{mod_id}: mod.info id='{info['id']}' != folder name")
-        # require targets must resolve to a submod in this collection.
-        req = info.get("require")
-        if req:
-            for dep in re.split(r"[;,]", req):
-                dep = dep.strip()
-                if dep and dep not in ids:
-                    t.warn(f"{mod_id}: require='{dep}' is not a submod here "
-                           f"(fine if it is an external mod)")
-        # media/ must exist.
-        if not (ver / "media").is_dir():
-            t.warn(f"{mod_id}: no media/ folder")
-        t.ok(f"{mod_id} v{info.get('modversion', '?')} "
-             f"({info.get('name', '')})")
 
-    # Lowercase-folder rule (Linux servers are case-sensitive).
-    for bad in MODS_DIR.rglob("*"):
-        if bad.is_dir() and bad.name in ("Common", "Media", "Lua"):
-            t.warn(f"case-sensitive folder name '{bad.name}': "
-                   f"{bad.relative_to(REPO)}")
+def broken_format(text):
+    """True when the game cannot format this text.
 
-    # Translation JSON files parse.
-    json_files = sorted(MODS_DIR.rglob("Translate/*/*.json"))
-    bad_json = 0
-    for jf in json_files:
+    The game turns %1..%9 into arguments and hands the rest to Java's formatter,
+    where a literal percent sign has to be written %%. Anything else makes it
+    log an exception every time the text is used.
+    """
+    return "%" in re.sub(r"%%|%[1-9]", "", text)
+
+
+def check_structure(rep, mods):
+    found = submods(mods)
+    if not found:
+        rep.fail(f"no submods under {mods}")
+    for folder in sorted(p for p in mods.iterdir() if p.is_dir()):
+        if folder.name not in found:
+            rep.fail(f"{folder.name}: no <version>/mod.info")
+    for mod, folder in found.items():
+        info = read_info(folder)
+        problems = [f"mod.info has no {key}=" for key in ("name", "id", "modversion")
+                    if not info.get(key)]
+        if info.get("id") != mod:
+            problems.append(f"id={info.get('id')} differs from the folder name")
+        for dep in info.get("require", "").split(","):
+            dep = dep.strip().lstrip("\\")
+            if dep and dep not in found:
+                problems.append(f"requires {dep}, which is not in this collection")
+        for problem in problems:
+            rep.fail(f"{mod}: {problem}")
+        if not problems:
+            rep.ok(f"{mod} {info['modversion']}")
+    for path in mods.rglob("*"):
+        if path.is_dir() and path.name in ("Common", "Media", "Lua"):
+            rep.fail(f"folder name must be lowercase for Linux: {path.relative_to(mods)}")
+
+
+def check_lua_text(rep, mods):
+    """The game's Lua compiler keeps one byte per character of a string."""
+    bad = 0
+    for path in sorted(mods.rglob("*.lua")):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = re.sub(r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')|--.*',
+                          lambda m: m.group(1) or "", line)
+            if not code.isascii():
+                bad += 1
+                rep.fail(f"{path.name}:{number}: a non-ASCII character in Lua code shows "
+                         f"as '?' in the game; write its UTF-8 bytes (\\194\\176)")
+    if not bad:
+        rep.ok("Lua strings are plain ASCII")
+
+
+def check_textures(rep, mods, game):
+    bad = total = 0
+    for path in sorted(mods.rglob("*.lua")):
+        text = path.read_text(encoding="utf-8")
+        folders = dict(re.findall(r'local (\w+) = "(media/[^"]*/)"', text))
+        names = re.findall(r'"(media/[^"]+\.png)"', text)
+        names += [folders[var] + name for var, name in
+                  re.findall(r'(\w+) \.\. "([^"]+\.png)"', text) if var in folders]
+        for name in sorted(set(names)):
+            total += 1
+            if not (game / name).is_file() and not list(mods.glob(f"*/*/{name}")):
+                bad += 1
+                rep.fail(f"{path.name}: no such texture: {name}")
+    if not bad:
+        rep.ok(f"{total} textures exist")
+
+
+def check_translations(rep, mods, game):
+    english = game / "media/lua/shared/Translate/EN" if game else None
+    lua = "\n".join(p.read_text(encoding="utf-8") for p in mods.rglob("*.lua"))
+    for folder in sorted(mods.glob("*/*/media/lua/shared/Translate/*")):
+        lang = folder.name
+        before = len(rep.fails)
+        texts = {}
+        for path in sorted(folder.glob("*.json")):
+            try:
+                texts[path.name] = load_json(path)
+            except ValueError as exc:
+                rep.fail(f"{lang}/{path.name}: broken JSON: {exc}")
+        for name, data in texts.items():
+            source = {}
+            if english and (english / name).is_file():
+                source = load_json(english / name)
+            for key, text in data.items() if isinstance(data, dict) else ():
+                original = source.get(key)
+                if isinstance(text, str) and broken_format(text) and not (
+                        isinstance(original, str) and broken_format(original)):
+                    rep.fail(f"{lang}/{name}: {key}: write a percent sign as %%")
+                if isinstance(text, str) and isinstance(original, str):
+                    if set(re.findall(r"%[1-9]", text)) != set(re.findall(r"%[1-9]", original)):
+                        rep.fail(f"{lang}/{name}: {key}: %1-style placeholders differ from English")
+            missing = [k for k in source if k not in data] if isinstance(data, dict) else []
+            if missing:
+                rep.fail(f"{lang}/{name}: {len(missing)} not translated: {', '.join(missing[:5])}")
+        if english:
+            for path in sorted(english.glob("*.json")):
+                if not (folder / path.name).is_file():
+                    rep.fail(f"{lang}: the game has {path.name}, the translation does not")
+        # Labels of the stats HUD live in Lua, their translations here.
+        labels = re.search(r"local EN = \{(.*?)\n\}", lua, re.S)
+        if labels:
+            wanted = {f"UI_LNS_{k}" for k in re.findall(r"^\s+(\w+) = ", labels.group(1), re.M)}
+            have = {k for k in texts.get("UI.json", {}) if k.startswith("UI_LNS_")}
+            for key in sorted(wanted ^ have):
+                rep.fail(f"{lang}/UI.json: {key} is in only one of the HUD and the translation")
+        if len(rep.fails) == before:
+            count = sum(len(d) for d in texts.values() if isinstance(d, dict))
+            against = "complete against the installed game" if english else "not compared with the game"
+            rep.ok(f"{lang}: {len(texts)} files, {count} texts, {against}")
+
+
+def run_check(mods, game):
+    rep = Report("Static check")
+    check_structure(rep, mods)
+    check_lua_text(rep, mods)
+    if game:
+        check_textures(rep, mods, game)
+    else:
+        rep.warn("game not found: textures and English originals not compared")
+    check_translations(rep, mods, game)
+    return rep
+
+
+# --------------------------------------------------------------------------- #
+# reading a game log
+# --------------------------------------------------------------------------- #
+def lua_errors(text):
+    """[(mod name or None, place, message)] for every Lua error in a game log.
+
+    Each runtime error prints a "STACK TRACE" block whose frames read
+    Lua((MOD:<name>)).<function>(<file>.lua:<line>) or Lua(Vanilla).<...>. The
+    message follows as "...Exception: <message> at ..." on a server and as
+    "Lua fail. Message: <message>" in a debug client.
+    A file that does not compile prints "Error found in LUA file: <path>".
+    """
+    errors = {}
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        broken = re.search(r"Error found in LUA file: (.+)", line)
+        if broken:
+            path = Path(broken.group(1).strip())
+            mod = path.parts[path.parts.index("mods") + 1] if "mods" in path.parts else None
+            detail = re.search(r"KahluaException: (.+?) at ", "\n".join(lines[i:i + 5]))
+            errors[mod, path.name] = detail.group(1) if detail else "does not compile"
+        elif line.strip() == "STACK TRACE":
+            frames = []
+            for follow in lines[i + 2:]:
+                if not follow.startswith("\t"):
+                    break
+                frames.append(follow)
+            after = "\n".join(lines[i + 2 + len(frames):i + 5 + len(frames)])
+            told = re.search(r"Lua fail\. Message: (.+)|Exception: (.+?) at ", after)
+            message = (told.group(1) or told.group(2)) if told else ""
+            block = "\n".join(frames)
+            ours = re.search(r"Lua\(\(MOD:(.+?)\)\).*?\(([^()]+\.lua:\d+)\)", block)
+            other = re.search(r"\(([^()]+\.lua:\d+)\)", block)
+            if ours:
+                where = ours.group(1), ours.group(2)
+            else:
+                where = None, other.group(1) if other else "unknown place"
+            errors[where] = errors.get(where) or message
+    return [(mod, place, message) for (mod, place), message in errors.items()]
+
+
+def judge_log(rep, text, expected_mods, finished):
+    """Turn a game log into results. Silence is a failure, never a pass."""
+    loaded = set(re.findall(r"> loading (\S+)\s*$", text, re.M))
+    for mod in expected_mods:
+        if mod not in loaded:
+            rep.fail(f"{mod} was not loaded")
+    version = re.search(r"\b(42\.\d+\.\d+) [0-9a-f]{6,}", text)
+    rep.ok(f"{len(loaded & set(expected_mods))} of {len(expected_mods)} mods loaded, "
+           f"game {version.group(1) if version else 'version unknown'}")
+
+    for mod, place, message in lua_errors(text):
+        if mod:
+            rep.fail(f"Lua error in {mod}, {place}: {message}")
+        else:
+            rep.warn(f"Lua error in the game's own {place}: {message}")
+    for line in sorted(set(re.findall(r"\[LatteNight\w*\] (.*?[Ff]ailed.*)", text))):
+        rep.fail(f"the mod reports: {line.strip()}")
+
+    formats = re.findall(r'Message: ERROR: (?:Missing arguments for|Formatting) "([^"]+)"', text)
+    for key in sorted(set(formats)):
+        rep.add("FAIL" if key.startswith("UI_LNS_") else "warn",
+                f"text {key} cannot be formatted ({formats.count(key)} exceptions in the log)")
+
+    for status, message in re.findall(r"LNZTEST (ok|FAIL|KNOWN) (.*)", text):
+        rep.add("known" if status == "KNOWN" else status, message.strip())
+    if f"LNZTEST done {finished}" not in text:
+        rep.fail(f"the {finished} test did not run to its end")
+
+
+# --------------------------------------------------------------------------- #
+# running the game
+# --------------------------------------------------------------------------- #
+def prepare(name, mods, testmod):
+    """A clean PZ user folder with the submods and one test mod in it."""
+    user = fresh_dir(BUILD / "run" / name)
+    order = load_order(mods) + [testmod]
+    for mod in order[:-1]:
+        shutil.copytree(mods / mod, user / "mods" / mod)
+    shutil.copytree(TESTMODS / testmod, user / "mods" / testmod)
+    return user, order
+
+
+def java(game, heap, main, *arguments):
+    """Command line for the game's own Java, without Steam."""
+    command = [str(game / "jre64/bin/java"), "-Djava.awt.headless=true",
+               "--enable-native-access=ALL-UNNAMED",
+               "--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
+               f"-Xmx{heap}m", "-XX:+UseSerialGC", "-XX:-OmitStackTraceInFastThrow",
+               "-Dzomboid.steam=0", "-Dzomboid.znetlog=1",
+               "-Djava.library.path=./:./natives/", "-cp", "./:./projectzomboid.jar", main]
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = f"{game}/natives:{game}:{game}/jre64/lib"
+    env["XMODIFIERS"] = ""
+    return command + list(arguments), env
+
+
+def start(command, log, **options):
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log,
+                            stderr=subprocess.STDOUT, start_new_session=True, **options)
+
+
+def stop(process, how=signal.SIGTERM):
+    """End a process we started, with everything it started."""
+    if process is None:
+        return
+    for sig, patience in ((how, 20), (signal.SIGKILL, 5)):
         try:
-            json.loads(jf.read_text(encoding="utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
-            bad_json += 1
-            t.error(f"invalid JSON: {jf.relative_to(REPO)}: {exc}")
-    if json_files:
-        print(f"  {ok('OK')}    {len(json_files) - bad_json}/{len(json_files)} "
-              f"translation JSON files parse")
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(patience)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
-    return t.summary()
+
+def wait_for(log_path, marker, process, timeout, each_second=None):
+    """Follow a log until the marker shows up, the process ends or time is out.
+
+    A debug client stops in its debugger on a Lua error and never goes on, so a
+    log that has an error and has been still for a while ends the wait too.
+    """
+    deadline = time.monotonic() + timeout
+    seen, changed = "", time.monotonic()
+    while time.monotonic() < deadline:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        if marker in text or process.poll() is not None:
+            return
+        if text != seen:
+            seen, changed = text, time.monotonic()
+        elif "STACK TRACE" in text and time.monotonic() - changed > 20:
+            return
+        if each_second:
+            each_second(text)
+        time.sleep(1)
+
+
+def need_linux(*tools):
+    if not sys.platform.startswith("linux"):
+        sys.exit("This command runs on Linux only.")
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    if missing:
+        sys.exit(f"Not installed: {', '.join(missing)}")
+
+
+def run_server(mods, game, timeout, plant=None):
+    need_linux()
+    user, order = prepare("server", mods, "LnzServerTest")
+    if plant:
+        plant(user / "mods")
+    (user / "Server").mkdir()
+    (user / "Server" / "lnz.ini").write_text(
+        f"Mods={';'.join(order)}\nPublic=false\nUPnP=false\n", encoding="utf-8")
+    rep = Report("Dedicated server")
+    log_path = user / "log.txt"
+    command, env = java(game, 2048, "zombie/network/GameServer", f"-cachedir={user}",
+                        "-servername", "lnz", "-adminpassword", "lnz",
+                        "-port", "26261", "-udpport", "26262")
+    with log_path.open("w") as log:
+        server = start(command, log, cwd=game, env=env)
+        try:
+            wait_for(log_path, "LNZTEST done server", server, timeout)
+            time.sleep(1)
+        finally:
+            stop(server, signal.SIGINT)
+    judge_log(rep, log_path.read_text(encoding="utf-8", errors="replace"), order, "server")
+    print(f"  log: {log_path}")
+    return rep
+
+
+def run_client(mods, game, timeout, language, size):
+    need_linux("dbus-run-session", "kwin_wayland", "Xwayland", "xdotool")
+    user, order = prepare("client", mods, "LnzClientTest")
+    width, height = size
+    listed = "".join(f"    mod = \\{mod},\n" for mod in order)
+    (user / "mods" / "default.txt").write_text(
+        f"VERSION = 1,\n\nmods\n{{\n{listed}}}\n\nmaps\n{{\n}}\n", encoding="utf-8")
+    # Without this file the game empties the mod list on its first start.
+    (user / "mods" / "reset-mods-42_00.txt").write_text(
+        "If this file does not exist, default.txt will be reset to empty (no mods active).")
+    (user / "options.ini").write_text(
+        f"version=8\nwidth={width}\nheight={height}\nfullScreen=false\nborderless=false\n"
+        f"language={language}\nshowSurvivalGuide=false\ntermsOfServiceVersion=1\n"
+        f"tutorialDone=true\nframeRate=60\n", encoding="utf-8")
+
+    rep = Report(f"Game client, {language}, {width}x{height}")
+    log_path = user / "log.txt"
+    socket = f"lnz-{os.getpid()}"
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    display = next(n for n in range(77, 200) if not Path(f"/tmp/.X11-unix/X{n}").exists())
+    compositor = screen = client = None
+
+    def appears(path):
+        for _ in range(100):
+            if path.exists():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def leave_loading_screen(text):
+        # "Click to start" polls the button once per frame, so hold it a while.
+        if "game loading took" in text and "LNZTEST" not in text:
+            env = dict(os.environ, DISPLAY=f":{display}")
+            subprocess.run(["xdotool", "mousemove", str(width // 2), str(height // 2),
+                            "mousedown", "1", "sleep", "0.7", "mouseup", "1"],
+                           env=env, stderr=subprocess.DEVNULL)
+
+    with log_path.open("w") as log, (user / "screen.txt").open("w") as noise:
+        try:
+            compositor = start(
+                ["dbus-run-session", "--", "kwin_wayland", "--virtual", "--width", str(width),
+                 "--height", str(height), "--socket", socket, "--no-lockscreen",
+                 "--no-global-shortcuts"], noise)
+            if not appears(runtime / socket):
+                rep.fail(f"the invisible screen did not start, see {user / 'screen.txt'}")
+                return rep
+            screen = start(["Xwayland", f":{display}", "-geometry", f"{width}x{height}", "-noreset"],
+                           noise, env=dict(os.environ, WAYLAND_DISPLAY=socket))
+            if not appears(Path(f"/tmp/.X11-unix/X{display}")):
+                rep.fail(f"Xwayland did not start, see {user / 'screen.txt'}")
+                return rep
+            command, env = java(game, 2048, "zombie/gameStates/MainScreenState", "-nosteam",
+                                "-nosound", "-debug", f"-cachedir={user}")
+            env.pop("WAYLAND_DISPLAY", None)
+            env.update(DISPLAY=f":{display}", XDG_SESSION_TYPE="x11")
+            client = start(command, log, cwd=game, env=env)
+            wait_for(log_path, "LNZTEST done client", client, timeout, leave_loading_screen)
+            time.sleep(2)
+        finally:
+            for process in (client, screen, compositor):
+                stop(process)
+    judge_log(rep, log_path.read_text(encoding="utf-8", errors="replace"), order, "client")
+    shots = sorted(user.rglob("Screenshots/lnz-*.png"))
+    print(f"  {len(shots)} screenshots: {shots[0].parent if shots else 'none'}")
+    print(f"  log: {log_path}")
+    return rep
 
 
 # --------------------------------------------------------------------------- #
-# install / uninstall
+# selftest
+# --------------------------------------------------------------------------- #
+def cmd_selftest(args):
+    """Every planted defect has to be reported; a clean copy must not be."""
+    game = need_game(args)
+    results = []
+
+    def caught(name, rep, *needles):
+        hit = all(any(n in f for f in rep.fails) for n in needles)
+        results.append((hit, name))
+
+    def planted_copy():
+        root = fresh_dir(BUILD / "selftest")
+        shutil.copytree(MODS, root / "mods")
+        return root / "mods"
+
+    def edit(path, old, new):
+        text = path.read_text(encoding="utf-8")
+        if old not in text:
+            sys.exit(f"selftest is out of date: {old!r} is not in {path.name}")
+        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    ua = "LatteNightZomboidUA/42/media/lua/shared/Translate/UA/"
+    hud = "LatteNightZomboidStats/42/media/lua/client/"
+    static = [
+        ("bare percent sign", "write a percent sign", lambda m: edit(m / ua / "UI.json", "30%%", "30%")),
+        ("lost placeholder", "placeholders differ", lambda m: edit(m / ua / "UI.json", "%1", "")),
+        ("broken JSON", "broken JSON", lambda m: edit(m / ua / "UI.json", "{", "{,")),
+        ("untranslated item", "not translated", lambda m: edit(m / ua / "ItemName.json", "Base.Axe\"", "Base.Axf\"")),
+        ("non-ASCII in Lua", "non-ASCII", lambda m: edit(m / hud / "LatteNightStatsProviders.lua", "\\194\\176", "\u00b0")),
+        ("missing texture", "no such texture", lambda m: edit(m / hud / "LatteNightStatsProviders.lua", "Status_Wet.png", "Status_Wett.png")),
+        ("wrong mod id", "differs from the folder", lambda m: edit(m / "LatteNightZomboidUA/42/mod.info", "id=LatteNightZomboidUA", "id=Other")),
+    ]
+    rep = run_check(planted_copy(), game)
+    results.append((not rep.fails, "clean copy passes the static check"))
+    for name, needle, plant in static:
+        mods = planted_copy()
+        plant(mods)
+        caught(name, run_check(mods, game), needle)
+
+    rep = Report("Log of a server that loaded only one submod")
+    judge_log(rep, "LOG  : Mod f:0> loading LatteNightZomboidUA\nLNZTEST done server\n",
+              ["LatteNightZomboid", "LatteNightZomboidUA"], "server")
+    caught("submod missing beside one with a longer name", rep, "LatteNightZomboid was not loaded")
+    rep = Report("Log that ends too early")
+    judge_log(rep, "", [], "server")
+    caught("test that never finished", rep, "did not run to its end")
+
+    rep = Report("Log of a debug client stopped by a Lua error")
+    judge_log(rep, "ERROR: General f:498 at KahluaThread.flushErrorMessage > dumping Lua stack trace\n"
+              "-----\nSTACK TRACE\n-----\n\tLua(Vanilla).render(ISPanel.lua:9)\n"
+              "\tLua((MOD:Unnamed Mod)).draw(Hud.lua:138)\nLua fail. Message: Object tried to call nil in draw\n",
+              [], "client")
+    caught("Lua error in the client's own format", rep, "Hud.lua:138: Object tried to call nil")
+
+    if not args.fast:
+        def plant(mods):
+            lua = mods / "LatteNightZomboid/42/media/lua/server"
+            (lua / "PlantRuntime.lua").write_text("local x = nil\nprint(x.field)\n")
+            (lua / "PlantSyntax.lua").write_text('local function broken( print("x")\n')
+            (lua / "PlantEvent.lua").write_text(
+                "Events.OnServerStarted.Add(function()\n    local y = nil\n    y:boom()\nend)\n")
+            edit(mods / "LatteNightZomboidWeights/42/media/lua/shared/LatteNightWeights.lua",
+                 "scriptItem:setActualWeight(weight)",
+                 'scriptItem:setActualWeight(fullType == "Base.Axe" and 77 or weight)')
+        rep = run_server(MODS, game, args.timeout, plant)
+        caught("Lua runtime error", rep, "PlantRuntime.lua:2")
+        caught("Lua syntax error", rep, "PlantSyntax.lua")
+        caught("Lua error inside an event", rep, "PlantEvent.lua:3")
+        caught("wrong item weight", rep, "Base.Axe want")
+
+    print(paint("bold", "\nSelftest"))
+    for hit, name in results:
+        print(f"  {paint('ok', 'ok   ') if hit else paint('FAIL', 'FAIL ')} {name}")
+    missed = sum(not hit for hit, _ in results)
+    print(f"  {len(results) - missed} of {len(results)}")
+    return 1 if missed else 0
+
+
+# --------------------------------------------------------------------------- #
+# install / uninstall / weights / package
 # --------------------------------------------------------------------------- #
 def user_mods_dir(args):
-    base = Path(args.zomboid_dir or os.environ.get("PZ_USER_DIR")
-                or (Path.home() / "Zomboid")).expanduser()
-    return base / "mods"
+    base = args.zomboid_dir or os.environ.get("PZ_USER_DIR") or Path.home() / "Zomboid"
+    return Path(base).expanduser() / "mods"
+
+
+def is_ours(path):
+    """A link into this repository, or a copy this tool made."""
+    if path.is_symlink():
+        return MODS.resolve() in path.resolve().parents
+    return (path / COPY_MARK).is_file()
+
+
+def remove_ours(path):
+    if path.is_symlink():
+        path.unlink()
+    else:
+        shutil.rmtree(path)
 
 
 def cmd_install(args):
-    submods = discover_submods()
-    dest_root = user_mods_dir(args)
-    dest_root.mkdir(parents=True, exist_ok=True)
-    print(bold(f"Installing {len(submods)} submods into {dest_root} "
-               f"({'copy' if args.copy else 'symlink'})\n"))
-    for mod_id in submods:
-        src = MODS_DIR / mod_id
-        dest = dest_root / mod_id
-        if dest.is_symlink() or dest.exists():
-            if dest.is_symlink():
-                dest.unlink()
-            else:
-                shutil.rmtree(dest)
+    target = user_mods_dir(args)
+    target.mkdir(parents=True, exist_ok=True)
+    foreign = [m for m in submods(MODS) if os.path.lexists(target / m) and not is_ours(target / m)]
+    if foreign:
+        print(f"Not touched: {target} already has its own {', '.join(foreign)}.\n"
+              f"Move or remove them yourself, then run this again.")
+        return 1
+    for mod in submods(MODS):
+        dest = target / mod
+        if os.path.lexists(dest):
+            remove_ours(dest)
         if args.copy:
-            shutil.copytree(src, dest)
+            shutil.copytree(MODS / mod, dest)
+            (dest / COPY_MARK).touch()
         else:
-            dest.symlink_to(src, target_is_directory=True)
-        print(f"  {ok('OK')}    {mod_id} -> {dest}")
-    print(ok("\nDone. Enable the submods in the game's Mods menu."))
+            dest.symlink_to(MODS / mod, target_is_directory=True)
+        print(f"  {'copied' if args.copy else 'linked'} {dest}")
     return 0
 
 
 def cmd_uninstall(args):
-    submods = discover_submods()
-    dest_root = user_mods_dir(args)
-    print(bold(f"Removing submods from {dest_root}\n"))
-    removed = 0
-    for mod_id in submods:
-        dest = dest_root / mod_id
-        if dest.is_symlink():
-            dest.unlink()
-            removed += 1
-            print(f"  {ok('OK')}    unlinked {mod_id}")
-        elif dest.is_dir():
-            shutil.rmtree(dest)
-            removed += 1
-            print(f"  {ok('OK')}    removed copy {mod_id}")
-    print(ok(f"\nRemoved {removed}."))
+    target = user_mods_dir(args)
+    for mod in submods(MODS):
+        dest = target / mod
+        if not os.path.lexists(dest):
+            continue
+        if is_ours(dest):
+            remove_ours(dest)
+            print(f"  removed {dest}")
+        else:
+            print(f"  left alone, not installed by this tool: {dest}")
     return 0
 
 
-# --------------------------------------------------------------------------- #
-# weights
-# --------------------------------------------------------------------------- #
 def cmd_weights(args):
-    csv_path = REPO / "weights.csv"
-    print(bold(f"Checking {csv_path.name}\n"))
-    t = Tally()
-    if not csv_path.is_file():
-        t.error("weights.csv not found")
-        return t.summary()
-
-    rows = []
-    seen = {}
-    with csv_path.open(encoding="utf-8") as fh:
+    rep = Report("weights.csv")
+    rows = {}
+    with (REPO / "weights.csv").open(encoding="utf-8-sig", newline="") as fh:
         reader = csv.reader(fh, delimiter=";")
-        header = next(reader, None)
-        for lineno, row in enumerate(reader, start=2):
-            if not row or all(not c.strip() for c in row):
-                continue
-            if len(row) != 2:
-                t.error(f"line {lineno}: expected 2 columns, got {len(row)}")
-                continue
-            item_id, raw = row[0].strip(), row[1].strip().replace(",", ".")
+        next(reader)
+        for number, row in enumerate(reader, 2):
             try:
-                weight = float(raw)
-            except ValueError:
-                t.error(f"line {lineno}: '{row[1]}' is not a number ({item_id})")
+                item, weight = row[0], float(row[1].replace(",", "."))
+            except (IndexError, ValueError):
+                rep.fail(f"line {number}: cannot read {row}")
                 continue
-            if item_id in seen:
-                t.error(f"line {lineno}: duplicate item '{item_id}' "
-                        f"(first at line {seen[item_id]})")
-            seen[item_id] = lineno
-            rows.append((item_id, weight))
-
-    if not rows:
-        t.error("no data rows parsed")
-        return t.summary()
-
-    weights = [w for _, w in rows]
-    zeros = [i for i, w in rows if w == 0]
-    negatives = [(i, w) for i, w in rows if w < 0]
-    heavy = sorted(((i, w) for i, w in rows if w > args.heavy),
-                   key=lambda kv: -kv[1])
-
-    print(f"  items:        {len(rows)}")
-    print(f"  weight range: {min(weights):.3f} .. {max(weights):.3f} kg")
-    print(f"  zero weight:  {len(zeros)}")
-    for item, w in negatives:
-        t.error(f"negative weight: {item} = {w}")
-    if heavy:
-        print(f"\n  {warn('heavy outliers')} (> {args.heavy} kg): {len(heavy)}")
-        for item, w in heavy[:args.top]:
-            print(f"    {w:8.2f}  {item}")
-        if len(heavy) > args.top:
-            print(f"    ... and {len(heavy) - args.top} more "
-                  f"(use --top to show more)")
-    return t.summary()
-
-
-# --------------------------------------------------------------------------- #
-# server
-# --------------------------------------------------------------------------- #
-def find_game_dir(args):
-    candidate = args.game_dir or os.environ.get("PZ_GAME_DIR")
-    if not candidate:
-        return None
-    path = Path(candidate).expanduser()
-    # Accept either the folder that holds start-server.sh or its parent.
-    for p in (path, path / "projectzomboid"):
-        if (p / "start-server.sh").is_file():
-            return p
-    return None
-
-
-def ensure_server_ini(game_dir, user_dir, name, admin_pw, submods):
-    """Make sure <user>/Server/<name>.ini exists and lists our mods."""
-    server_dir = user_dir / "Server"
-    server_dir.mkdir(parents=True, exist_ok=True)
-    ini = server_dir / f"{name}.ini"
-
-    if not ini.is_file():
-        # Reuse any existing server ini as a template, else let the server
-        # generate a default by running briefly.
-        templates = [p for p in server_dir.glob("*.ini")
-                     if not p.name.endswith(".orig")]
-        if templates:
-            shutil.copy(templates[0], ini)
-        else:
-            print(f"  generating default config '{name}' (first run)...")
-            subprocess.run(
-                ["timeout", "-s", "INT", "60", "./start-server.sh",
-                 "-servername", name, "-adminpassword", admin_pw],
-                cwd=game_dir, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-
-    text = ini.read_text(encoding="utf-8") if ini.is_file() else "Mods=\nWorkshopItems=\n"
-    mods_line = "Mods=" + ";".join(submods)
-    if re.search(r"(?m)^Mods=.*$", text):
-        text = re.sub(r"(?m)^Mods=.*$", mods_line, text)
+            if item in rows:
+                rep.fail(f"line {number}: {item} is listed twice")
+            if weight < 0:
+                rep.fail(f"line {number}: {item} weighs {weight}")
+            rows[item] = weight
+    lua = next(MODS.glob("LatteNightZomboidWeights/*/media/lua/shared/LatteNightWeights.lua"))
+    table = {k: float(v) for k, v in
+             re.findall(r'\["([^"]+)"\] = ([\d.]+),', lua.read_text(encoding="utf-8"))}
+    differ = [k for k in rows.keys() | table.keys() if rows.get(k) != table.get(k)]
+    if differ:
+        rep.fail(f"{len(differ)} items differ between weights.csv and {lua.name}: "
+                 f"{', '.join(sorted(differ)[:5])}")
     else:
-        text += "\n" + mods_line + "\n"
-    if re.search(r"(?m)^WorkshopItems=.*$", text):
-        text = re.sub(r"(?m)^WorkshopItems=.*$", "WorkshopItems=", text)
-    text = re.sub(r"(?m)^Public=.*$", "Public=false", text)
-    ini.write_text(text, encoding="utf-8")
-    return ini
-
-
-def cmd_server(args):
-    game_dir = find_game_dir(args)
-    if not game_dir:
-        print(err("Game dir not found. Pass --game-dir <ProjectZomboid folder> "
-                  "or set PZ_GAME_DIR\n(the folder that contains start-server.sh)."))
-        return 2
-    user_dir = Path(args.zomboid_dir or os.environ.get("PZ_USER_DIR")
-                    or (Path.home() / "Zomboid")).expanduser()
-    submods = list(discover_submods())
-
-    if not args.no_install:
-        cmd_install(argparse.Namespace(zomboid_dir=args.zomboid_dir, copy=False))
-        print()
-
-    ensure_server_ini(game_dir, user_dir, args.name, args.adminpassword, submods)
-    log_path = Path(args.log).expanduser() if args.log else (REPO / "build" / f"{args.name}-server.log")
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-
-    print(bold(f"Running server '{args.name}' for up to {args.timeout}s "
-               f"(log: {log_path})\n"))
-    with log_path.open("w", encoding="utf-8", errors="replace") as logf:
-        subprocess.run(
-            ["timeout", "-s", "INT", str(args.timeout), "./start-server.sh",
-             "-servername", args.name, "-adminpassword", args.adminpassword],
-            cwd=game_dir, stdout=logf, stderr=subprocess.STDOUT,
-        )
-
-    return summarise_server_log(log_path, submods)
-
-
-def summarise_server_log(log_path, submods):
-    text = log_path.read_text(encoding="utf-8", errors="replace")
-    lines = text.splitlines()
-    t = Tally()
-
-    started = any("SERVER STARTED" in ln for ln in lines)
-    loaded = [m for m in submods if any(f"loading {m}" in ln for ln in lines)]
-    inits = [ln.split(">", 1)[-1].strip() for ln in lines if "[LatteNight" in ln]
-
-    # Lua errors attributable to our mods, and vanilla Lua errors separately.
-    our_lua = [ln for ln in lines
-               if "ERROR" in ln and "Lua" in ln and "LatteNight" in ln]
-    vanilla_lua = [ln for ln in lines
-                   if "ERROR" in ln and "Lua(Vanilla)" in ln]
-
-    print(f"  server started:   {'yes' if started else bold(err('NO'))}")
-    print(f"  submods loaded:   {len(loaded)}/{len(submods)} "
-          f"({', '.join(loaded) or 'none'})")
-    for line in inits:
-        print(f"  {ok('init')}  {line}")
-
-    for m in submods:
-        if m not in loaded:
-            t.error(f"{m} did not load")
-    if not started:
-        t.error("server never reached SERVER STARTED")
-    for ln in our_lua:
-        t.error("Lua error from our code: " + ln.strip()[:160])
-    if vanilla_lua:
-        print(f"  {warn('note')}  {len(vanilla_lua)} vanilla Lua warning(s)/error(s) "
-              f"(not ours)")
-    return t.summary()
-
-
-# --------------------------------------------------------------------------- #
-# package
-# --------------------------------------------------------------------------- #
-INCLUDE = ["Contents", "workshop.txt", "preview.png"]
+        rep.ok(f"{len(rows)} items, the same in weights.csv and {lua.name}")
+    heavy = sorted((k for k in rows if rows[k] > args.heavy), key=rows.get, reverse=True)
+    rep.ok(f"{len(heavy)} items above {args.heavy:g} kg"
+           + (f", heaviest {heavy[0]} {rows[heavy[0]]:g}" if heavy else ""))
+    return rep.finish()
 
 
 def cmd_package(args):
-    out_root = Path(args.out).expanduser() if args.out else (REPO / "build")
-    staging = out_root / "LatteNightZomboid"
-    print(bold(f"Packaging Workshop item into {staging}\n"))
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
-
-    count = 0
-    for name in INCLUDE:
-        src = REPO / name
-        if not src.exists():
-            print(f"  {warn('WARN')}  missing {name}")
-            continue
-        dest = staging / name
-        if src.is_dir():
-            shutil.copytree(src, dest)
-            count += sum(1 for _ in dest.rglob("*") if _.is_file())
-        else:
-            shutil.copy2(src, dest)
-            count += 1
-        print(f"  {ok('OK')}    {name}")
-
-    total = sum(f.stat().st_size for f in staging.rglob("*") if f.is_file())
-    print(f"\n  {count} files, {total / 1024:.0f} KiB")
-
+    staging = fresh_dir(BUILD / "workshop" / "LatteNightZomboid")
+    shutil.copytree(REPO / "Contents", staging / "Contents")
+    for name in ("workshop.txt", "preview.png"):
+        shutil.copy2(REPO / name, staging / name)
+    rep = Report("Workshop item")
+    # The game's uploader accepts only a square PNG of 256 or 512 px, up to 1000 KiB.
+    preview = (staging / "preview.png").read_bytes()
+    size = (int.from_bytes(preview[16:20], "big"), int.from_bytes(preview[20:24], "big"))
+    if size not in ((256, 256), (512, 512)) or len(preview) > 1024000:
+        rep.fail(f"preview.png is {size[0]}x{size[1]}, {len(preview)} bytes: "
+                 f"the uploader wants 256x256 or 512x512, up to 1024000 bytes")
+    files = [p for p in (staging / "Contents").rglob("*") if p.is_file()]
+    rep.ok(f"{len(files)} files, {sum(p.stat().st_size for p in files)} bytes in Contents")
+    print(f"  {staging}\n  Copy it to <Zomboid>/Workshop and upload it from the game's Workshop screen.")
     if args.zip:
-        archive = shutil.make_archive(str(out_root / "LatteNightZomboid"),
-                                      "zip", root_dir=staging.parent,
-                                      base_dir="LatteNightZomboid")
-        print(f"  {ok('OK')}    {archive}")
-    return 0
+        print("  " + shutil.make_archive(str(BUILD / "LatteNightZomboid"), "zip",
+                                         staging.parent, staging.name))
+    return rep.finish()
 
 
 # --------------------------------------------------------------------------- #
-def build_parser():
-    p = argparse.ArgumentParser(
-        prog="lnz", description="Development CLI for LatteNightZomboid.")
-    sub = p.add_subparsers(dest="command", required=True)
-
-    sub.add_parser("validate", help="check structure, mod.info and translations")
-
-    sp = sub.add_parser("install", help="link/copy submods into <zomboid>/mods")
-    sp.add_argument("--zomboid-dir", help="PZ user folder (default ~/Zomboid)")
-    sp.add_argument("--copy", action="store_true", help="copy instead of symlink")
-
-    sp = sub.add_parser("uninstall", help="remove installed submods")
-    sp.add_argument("--zomboid-dir", help="PZ user folder (default ~/Zomboid)")
-
-    sp = sub.add_parser("weights", help="sanity-check weights.csv")
-    sp.add_argument("--heavy", type=float, default=50.0,
-                    help="flag weights above this many kg (default 50)")
-    sp.add_argument("--top", type=int, default=15,
-                    help="how many heavy outliers to list (default 15)")
-
-    sp = sub.add_parser("server", help="run the dedicated server with the submods")
-    sp.add_argument("--game-dir", help="ProjectZomboid folder (or set PZ_GAME_DIR)")
-    sp.add_argument("--zomboid-dir", help="PZ user folder (default ~/Zomboid)")
-    sp.add_argument("--name", default="lnzdev", help="server name (default lnzdev)")
-    sp.add_argument("--adminpassword", default="lnzdevpass",
-                    help="admin password for the test server")
-    sp.add_argument("--timeout", type=int, default=180,
-                    help="seconds to run before stopping (default 180)")
-    sp.add_argument("--log", help="log file path")
-    sp.add_argument("--no-install", action="store_true",
-                    help="do not (re)link submods first")
-
-    sp = sub.add_parser("package", help="assemble the Workshop upload folder")
-    sp.add_argument("--out", help="output folder (default <repo>/build)")
-    sp.add_argument("--zip", action="store_true", help="also make a zip")
-    return p
+def cmd_check(args):
+    return run_check(mods_under_test(args), find_game(args)).finish()
 
 
-def main(argv=None):
-    args = build_parser().parse_args(argv)
-    handlers = {
-        "validate": cmd_validate,
-        "install": cmd_install,
-        "uninstall": cmd_uninstall,
-        "weights": cmd_weights,
-        "server": cmd_server,
-        "package": cmd_package,
-    }
-    return handlers[args.command](args)
+def cmd_server(args):
+    return run_server(mods_under_test(args), need_game(args), args.timeout).finish()
+
+
+def cmd_client(args):
+    return run_client(mods_under_test(args), need_game(args), args.timeout,
+                      args.language, args.size).finish()
+
+
+def cmd_test(args):
+    mods, game = mods_under_test(args), need_game(args)
+    codes = [run_check(mods, game).finish(),
+             run_server(mods, game, args.timeout).finish(),
+             run_client(mods, game, args.timeout, args.language, args.size).finish()]
+    return max(codes)
+
+
+def screen_size(text):
+    width, _, height = text.partition("x")
+    return int(width), int(height)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="lnz", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="command")
+
+    def command(name, handler, *groups):
+        p = sub.add_parser(name)
+        p.set_defaults(handler=handler)
+        if "game" in groups:
+            p.add_argument("--game-dir", help="Project Zomboid folder (default: found through Steam)")
+        if "ref" in groups:
+            p.add_argument("--ref", help="test this git revision instead of the working tree")
+        if "run" in groups:
+            p.add_argument("--timeout", type=int, default=300, help="seconds per game run (default 300)")
+        if "screen" in groups:
+            p.add_argument("--language", default="UA", help="game language (default UA)")
+            p.add_argument("--size", type=screen_size, default=(1600, 900), help="default 1600x900")
+        if "user" in groups:
+            p.add_argument("--zomboid-dir", help="PZ user folder (default ~/Zomboid)")
+        return p
+
+    command("check", cmd_check, "game", "ref")
+    command("server", cmd_server, "game", "ref", "run")
+    command("client", cmd_client, "game", "ref", "run", "screen")
+    command("test", cmd_test, "game", "ref", "run", "screen")
+    command("selftest", cmd_selftest, "game", "run").add_argument(
+        "--fast", action="store_true", help="skip the planted defects that need a server run")
+    command("weights", cmd_weights).add_argument(
+        "--heavy", type=float, default=50, help="count items above this many kg (default 50)")
+    command("install", cmd_install, "user").add_argument(
+        "--copy", action="store_true", help="copy instead of linking")
+    command("uninstall", cmd_uninstall, "user")
+    command("package", cmd_package).add_argument("--zip", action="store_true", help="also make a zip")
+
+    args = parser.parse_args()
+    return args.handler(args)
 
 
 if __name__ == "__main__":

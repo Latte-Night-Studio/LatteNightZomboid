@@ -1,0 +1,5 @@
+name=LNZ client test
+id=LnzClientTest
+author=Latte-Night-Studio
+description=Development only: run by dev/lnz.py client.
+modversion=1
