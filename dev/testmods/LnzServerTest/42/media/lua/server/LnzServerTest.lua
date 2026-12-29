@@ -16,7 +16,7 @@ local function checkWeights()
         report("FAIL", "weights: the weights submod is not loaded")
         return
     end
-    local total, right, furniture, unnamed, scripted = 0, 0, 0, 0, 0
+    local total, right, unnamed, scripted = 0, 0, 0, 0
     local wrong = {}
     for fullType, want in pairs(LatteNightWeights.weights) do
         total = total + 1
@@ -26,21 +26,17 @@ local function checkWeights()
             wrong[#wrong + 1] = fullType .. " (cannot be created)"
         elseif near(item:getActualWeight(), want) then
             right = right + 1
-        elseif instanceof(item, "Moveable") then
-            furniture = furniture + 1 -- the game takes it from the world sprite
         elseif item:getDisplayName() == fullType then
             unnamed = unnamed + 1 -- worn visuals without a name weigh nothing
         elseif script:getLuaCreate() then
             scripted = scripted + 1 -- e.g. fish: every catch has its own weight
         else
-            wrong[#wrong + 1] = string.format("%s want %.3f got %.3f", fullType, want, item:getActualWeight())
+            local hint = instanceof(item, "Moveable") and " (furniture: the game sets its weight, leave it out)" or ""
+            wrong[#wrong + 1] = string.format("%s want %.3f got %.3f%s", fullType, want, item:getActualWeight(), hint)
         end
     end
     report("ok", string.format("weights: %d of %d items weigh what weights.csv says", right, total))
     report("ok", string.format("weights: %d nameless visuals and %d items with a weight of their own skipped", unnamed, scripted))
-    if furniture > 0 then
-        report("KNOWN", string.format("weights: %d furniture items ignore the mod, the game takes their weight from the sprite", furniture))
-    end
     for i = 1, math.min(#wrong, 10) do
         report("FAIL", "weights: " .. wrong[i])
     end

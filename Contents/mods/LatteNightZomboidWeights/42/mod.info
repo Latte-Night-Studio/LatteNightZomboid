@@ -1,7 +1,7 @@
 name=Latte Night: Реалістична вага предметів
 id=LatteNightZomboidWeights
 author=Latte-Night-Studio
-description=Реалістична вага для 5 093 ванільних предметів Project Zomboid (Build 42) від Latte Night Studio: одяг, броня, їжа, напої, інструменти, меблі, боєприпаси, контейнери та інше. Замінює ванільні значення й стандартні 1 кг на реалістичні.
+description=Реалістична вага для понад 4 600 ванільних предметів Project Zomboid (Build 42) від Latte Night Studio: одяг, броня, їжа, напої, інструменти, боєприпаси, контейнери та інше. Замінює ванільні значення й стандартні 1 кг на реалістичні. Меблі зберігають ванільну вагу.
 modversion=1.0.0
 versionMin=42.0
 versionMax=42.99
