@@ -2295,6 +2295,7 @@
   "UI_LNS_NoEffects": "Немає активних ефектів",
   "UI_LNS_NoInjuries": "Немає травм",
   "UI_LNS_NoSections": "Усі розділи приховані",
+  "UI_LNS_MoreRows": "і ще %1",
   "UI_LNS_EffectsBleeding": "Кровотеча",
   "UI_LNS_EffectsFracture": "Перелом",
   "UI_LNS_EffectsBurn": "Опік",

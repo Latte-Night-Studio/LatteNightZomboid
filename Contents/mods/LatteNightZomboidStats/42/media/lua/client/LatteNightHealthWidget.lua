@@ -19,6 +19,13 @@ LatteNightHealthWidget = ISPanel:derive("LatteNightHealthWidget")
 local UPDATE_INTERVAL_MS = 250
 local TREND_DURATION_MS = 4500
 
+-- Room to the right of the HUD: a changed moodle swings up to 16 px sideways.
+local MOODLE_GAP = 18
+local BOTTOM_MARGIN = 8
+local MIN_SCALE = 0.65
+-- List rows that stay when there is no room for all of them.
+local MIN_LIST_ROWS = 3
+
 local COLOR_TITLE = { r = 0.95, g = 0.82, b = 0.66, a = 1.0 }
 local COLOR_DIM = { r = 0.68, g = 0.66, b = 0.62, a = 1.0 }
 local COLOR_TEXT = { r = 0.95, g = 0.93, b = 0.90, a = 1.0 }
@@ -94,6 +101,26 @@ local function fitWoundTags(tags, maxWidth, font)
         result = candidate
     end
     return result
+end
+
+-- Picks list rows to leave out until `excess` pixels are gained: the least
+-- important first, the later one of equals, always keeping MIN_LIST_ROWS.
+-- Returns { [index] = true }, how many, and the pixels gained.
+local function rowsToHide(rows, excess, importance, heightOf)
+    local order = {}
+    for i = 1, #rows do order[i] = i end
+    table.sort(order, function(a, b)
+        local ia, ib = importance(rows[a]), importance(rows[b])
+        if ia ~= ib then return ia < ib end
+        return a > b
+    end)
+    local hidden, count, gained = {}, 0, 0
+    while gained < excess and #rows - count > MIN_LIST_ROWS do
+        count = count + 1
+        hidden[order[count]] = true
+        gained = gained + heightOf(rows[order[count]])
+    end
+    return hidden, count, gained
 end
 
 local function configSignature(config)
@@ -381,16 +408,40 @@ function LatteNightHealthWidget:update()
     end
     local visibilityChanged = self:updateWindowVisibility()
 
-    if snapshotChanged or configChanged or visibilityChanged or self.layoutDirty or self.resolutionDirty then
+    if snapshotChanged or configChanged or visibilityChanged or self.layoutDirty or self.resolutionDirty
+        or self:isDefaultPositionStale() then
         self:rebuildLayout()
     end
 end
 
+-- To the left of the vanilla moodles and level with the first one, which also
+-- keeps the HUD clear of the clock above them.
 function LatteNightHealthWidget:getDefaultPosition()
     local sL, sT, sW = getScreenBounds(self.playerNum)
-    local x = sL + sW - self:getWidth() - math.floor(20 * self.scale)
-    local y = sT + math.floor(80 * self.scale)
-    return x, y
+    local right, top = sL + sW - 42, sT + 120
+    local moodles = UIManager.getMoodleUI(self.playerNum)
+    if moodles then
+        right, top = moodles:getX(), moodles:getY()
+    end
+    return right - MOODLE_GAP - self:getWidth(), top
+end
+
+-- The game moves the moodles after the HUD is created and when their size or
+-- the split screen changes.
+function LatteNightHealthWidget:isDefaultPositionStale()
+    if self.hasSavedPosition or self.moving then return false end
+    local x, y = self:getDefaultPosition()
+    return x ~= self.defaultX or y ~= self.defaultY
+end
+
+-- The tallest the HUD may be without running off the screen.
+function LatteNightHealthWidget:getMaxHeight()
+    local _, sT, _, sH = getScreenBounds(self.playerNum)
+    local top = sT
+    if not self.hasSavedPosition then
+        _, top = self:getDefaultPosition()
+    end
+    return sT + sH - BOTTOM_MARGIN - top
 end
 
 function LatteNightHealthWidget:clampPositionToScreen()
@@ -420,6 +471,7 @@ function LatteNightHealthWidget:applyPosition()
         end
     else
         local x, y = self:getDefaultPosition()
+        self.defaultX, self.defaultY = x, y
         if x < sL + 4 then x = sL + 4 end
         if y < sT + 4 then y = sT + 4 end
         self:setX(x)
@@ -447,15 +499,38 @@ function LatteNightHealthWidget:resetPosition()
     LatteNightStatsConfig.save(self.config)
 end
 
+-- Lays the HUD out at the configured scale. When it is too tall even with
+-- shortened lists, tries smaller scales, then leaves out the section headings,
+-- and as a last resort falls back to the compact row.
 function LatteNightHealthWidget:rebuildLayout()
+    local wanted = LatteNightStatsConfig.getScale(self.config, self.playerNum)
+    local scale = wanted
+    local mode = self.config.compact and "compact" or "full"
+    while not self:layoutAt(scale, mode) do
+        if scale > MIN_SCALE then
+            scale = math.max(MIN_SCALE, scale - 0.1)
+        elseif mode == "full" then
+            mode = "dense"
+        else
+            scale, mode = wanted, "compact"
+        end
+    end
+    self:applyPosition()
+    self.layoutDirty = false
+    self.resolutionDirty = false
+end
+
+-- mode: "full", "dense" (no section headings) or "compact" (a single row).
+-- Returns false when the vertical layout is too tall for the screen.
+function LatteNightHealthWidget:layoutAt(scale, mode)
     local config = self.config
+    local compact = mode == "compact"
     local snapshot = self.snapshot or LatteNightStatsProviders.collect(self:resolvePlayer())
     if not self.snapshot then
         self.snapshot = snapshot
         self.snapshotSignature = snapshot.signature
     end
 
-    local scale = LatteNightStatsConfig.getScale(config, self.playerNum)
     local font = scale >= 1.35 and UIFont.Medium or UIFont.Small
     local tm = getTextManager()
     local lineH = tm:getFontHeight(font)
@@ -507,8 +582,9 @@ function LatteNightHealthWidget:rebuildLayout()
     local compactRowY = 0
     local compactRowH = 0
     local compactFont = font
+    local fits = true
 
-    if bodyVisible and config.compact then
+    if bodyVisible and compact then
         -- Build the single-row strip first so its natural width is known.
         compactFont = UIFont.Small
         local cLineH = tm:getFontHeight(compactFont)
@@ -668,138 +744,197 @@ function LatteNightHealthWidget:rebuildLayout()
         desc = "",
     }
 
-    if bodyVisible and not config.compact then
-        local y = headerH + math.floor(pad * 0.5)
-        local enabledCount = 0
-        local firstSection = true
+    if bodyVisible and not compact then
+        local headerRects = #tooltipRects
+        local rowsGap = math.max(1, math.floor(2 * scale))
+        -- List rows left out for lack of room: section -> { rows, count }.
+        local hidden = {}
 
-        local function addEntry(entry)
-            entries[#entries + 1] = entry
-            return entry
-        end
+        local function layoutRows()
+            entries = {}
+            for i = #tooltipRects, headerRects + 1, -1 do
+                tooltipRects[i] = nil
+            end
+            local y = headerH + math.floor(pad * 0.5)
+            local enabledCount = 0
+            local firstSection = true
 
-        for s = 1, #LatteNightStatsProviders.SECTION_ORDER do
-            local section = LatteNightStatsProviders.SECTION_ORDER[s]
-            if config.sections[section] then
-                enabledCount = enabledCount + 1
-                if not firstSection then
-                    y = y + sectionGap
+            local function addEntry(entry)
+                entries[#entries + 1] = entry
+                return entry
+            end
+
+            -- "and N more" under a shortened list; its tooltip names them.
+            local function addMoreRow(left, titleKey, rows, nameKey, rowY)
+                if not left or left.count == 0 then return rowY end
+                local names = {}
+                for i = 1, #rows do
+                    if left.rows[i] then names[#names + 1] = rows[i][nameKey] end
                 end
-                firstSection = false
-
                 addEntry({
-                    kind = "heading",
-                    textKey = LatteNightStatsProviders.SECTION_TITLE[section],
-                    y = y,
-                    h = headingH,
+                    kind = "text",
+                    text = LatteNightStatsText.get("MoreRows", tostring(left.count)),
+                    dim = true,
+                    y = rowY,
+                    h = lineH,
                 })
-                y = y + headingH + math.max(1, math.floor(scale))
+                tooltipRects[#tooltipRects + 1] = {
+                    x = pad, y = rowY, w = contentW, h = lineH,
+                    title = LatteNightStatsText.get(titleKey),
+                    desc = table.concat(names, ", "),
+                }
+                return rowY + lineH + rowsGap
+            end
 
-                if section == "health" then
-                    addEntry({ kind = "stat", id = "health", y = y, h = statRowH })
-                    tooltipRects[#tooltipRects + 1] = {
-                        x = pad, y = y, w = contentW, h = statRowH,
-                        title = LatteNightStatsText.get("StatHealth"),
-                        desc = LatteNightStatsText.get("TooltipHealth"),
-                    }
-                    y = y + statRowH + math.max(1, math.floor(2 * scale))
-                    addEntry({ kind = "status", y = y, h = lineH })
-                    y = y + lineH
-                elseif section == "injuries" then
-                    local parts = snapshot.damagedParts
-                    if #parts == 0 then
+            for s = 1, #LatteNightStatsProviders.SECTION_ORDER do
+                local section = LatteNightStatsProviders.SECTION_ORDER[s]
+                if config.sections[section] then
+                    enabledCount = enabledCount + 1
+                    if not firstSection then
+                        y = y + sectionGap
+                    end
+                    firstSection = false
+
+                    if mode ~= "dense" then
                         addEntry({
-                            kind = "text",
-                            text = LatteNightStatsText.get("NoInjuries"),
-                            dim = true,
+                            kind = "heading",
+                            textKey = LatteNightStatsProviders.SECTION_TITLE[section],
                             y = y,
-                            h = lineH,
+                            h = headingH,
                         })
+                        y = y + headingH + math.max(1, math.floor(scale))
+                    end
+
+                    if section == "health" then
+                        addEntry({ kind = "stat", id = "health", y = y, h = statRowH })
+                        tooltipRects[#tooltipRects + 1] = {
+                            x = pad, y = y, w = contentW, h = statRowH,
+                            title = LatteNightStatsText.get("StatHealth"),
+                            desc = LatteNightStatsText.get("TooltipHealth"),
+                        }
+                        y = y + statRowH + math.max(1, math.floor(2 * scale))
+                        addEntry({ kind = "status", y = y, h = lineH })
                         y = y + lineH
-                    else
-                        for i = 1, #parts do
-                            local part = parts[i]
-                            local tagsText = fitWoundTags(part.tags, contentW - math.floor(4 * scale), font)
-                            local totalH = lineH + (tagsText ~= "" and lineH or 0)
+                    elseif section == "injuries" then
+                        local parts = snapshot.damagedParts
+                        if #parts == 0 then
                             addEntry({
-                                kind = "part",
-                                index = i,
+                                kind = "text",
+                                text = LatteNightStatsText.get("NoInjuries"),
+                                dim = true,
                                 y = y,
-                                h = totalH,
-                                tagsText = tagsText,
+                                h = lineH,
                             })
-                            tooltipRects[#tooltipRects + 1] = {
-                                x = pad, y = y, w = contentW, h = totalH,
-                                title = part.name,
-                                desc = string.format("%d%%", math.floor(part.health + 0.5)) .. (tagsText ~= "" and (" - " .. tagsText) or ""),
-                            }
-                            y = y + totalH
-                            if i < #parts then
-                                y = y + math.max(1, math.floor(2 * scale))
-                            end
-                        end
-                    end
-                elseif section == "effects" then
-                    local effects = snapshot.effects
-                    if #effects == 0 then
-                        addEntry({
-                            kind = "text",
-                            text = LatteNightStatsText.get("NoEffects"),
-                            dim = true,
-                            y = y,
-                            h = lineH,
-                        })
-                        y = y + lineH
-                    else
-                        for i = 1, #effects do
-                            addEntry({ kind = "effect", index = i, y = y, h = lineH })
-                            tooltipRects[#tooltipRects + 1] = {
-                                x = pad, y = y, w = contentW, h = lineH,
-                                title = effects[i].label,
-                                desc = LatteNightStatsText.get("TooltipEffects"),
-                            }
                             y = y + lineH
-                            if i < #effects then
-                                y = y + math.max(1, math.floor(1 * scale))
+                        else
+                            local left = hidden.injuries and hidden.injuries.rows or {}
+                            for i = 1, #parts do
+                                if not left[i] then
+                                    local part = parts[i]
+                                    local tagsText = fitWoundTags(part.tags, contentW - math.floor(4 * scale), font)
+                                    local totalH = lineH + (tagsText ~= "" and lineH or 0)
+                                    addEntry({
+                                        kind = "part",
+                                        index = i,
+                                        y = y,
+                                        h = totalH,
+                                        tagsText = tagsText,
+                                    })
+                                    tooltipRects[#tooltipRects + 1] = {
+                                        x = pad, y = y, w = contentW, h = totalH,
+                                        title = part.name,
+                                        desc = string.format("%d%%", math.floor(part.health + 0.5)) .. (tagsText ~= "" and (" - " .. tagsText) or ""),
+                                    }
+                                    y = y + totalH + rowsGap
+                                end
                             end
+                            y = addMoreRow(hidden.injuries, "SectionInjuries", parts, "name", y) - rowsGap
                         end
-                    end
-                else
-                    local ids = snapshot.sectionScalars[section] or {}
-                    for i = 1, #ids do
-                        local id = ids[i]
-                        local entry = snapshot.scalars[id]
-                        if entry then
-                            addEntry({ kind = "stat", id = id, y = y, h = statRowH })
-                            tooltipRects[#tooltipRects + 1] = {
-                                x = pad, y = y, w = contentW, h = statRowH,
-                                title = LatteNightStatsText.get(entry.def.label),
-                                desc = LatteNightStatsText.get(entry.def.tooltip),
-                            }
-                            y = y + statRowH
-                            if i < #ids then
-                                y = y + rowGap
+                    elseif section == "effects" then
+                        local effects = snapshot.effects
+                        if #effects == 0 then
+                            addEntry({
+                                kind = "text",
+                                text = LatteNightStatsText.get("NoEffects"),
+                                dim = true,
+                                y = y,
+                                h = lineH,
+                            })
+                            y = y + lineH
+                        else
+                            local left = hidden.effects and hidden.effects.rows or {}
+                            for i = 1, #effects do
+                                if not left[i] then
+                                    addEntry({ kind = "effect", index = i, y = y, h = lineH })
+                                    tooltipRects[#tooltipRects + 1] = {
+                                        x = pad, y = y, w = contentW, h = lineH,
+                                        title = effects[i].label,
+                                        desc = LatteNightStatsText.get("TooltipEffects"),
+                                    }
+                                    y = y + lineH + rowsGap
+                                end
+                            end
+                            y = addMoreRow(hidden.effects, "SectionEffects", effects, "label", y) - rowsGap
+                        end
+                    else
+                        local ids = snapshot.sectionScalars[section] or {}
+                        for i = 1, #ids do
+                            local id = ids[i]
+                            local entry = snapshot.scalars[id]
+                            if entry then
+                                addEntry({ kind = "stat", id = id, y = y, h = statRowH })
+                                tooltipRects[#tooltipRects + 1] = {
+                                    x = pad, y = y, w = contentW, h = statRowH,
+                                    title = LatteNightStatsText.get(entry.def.label),
+                                    desc = LatteNightStatsText.get(entry.def.tooltip),
+                                }
+                                y = y + statRowH
+                                if i < #ids then
+                                    y = y + rowGap
+                                end
                             end
                         end
                     end
                 end
             end
+
+            if enabledCount == 0 then
+                y = headerH + pad
+                addEntry({
+                    kind = "text",
+                    text = LatteNightStatsText.get("NoSections"),
+                    dim = true,
+                    y = y,
+                    h = lineH,
+                })
+                y = y + lineH
+            end
+
+            height = math.max(headerH + pad, y + pad)
         end
 
-        if enabledCount == 0 then
-            y = headerH + pad
-            addEntry({
-                kind = "text",
-                text = LatteNightStatsText.get("NoSections"),
-                dim = true,
-                y = y,
-                h = lineH,
-            })
-            y = y + lineH
+        layoutRows()
+        local excess = height - self:getMaxHeight()
+
+        local function shorten(section, rows, importance, heightOf)
+            if excess <= 0 or not config.sections[section] or #rows <= MIN_LIST_ROWS + 1 then return end
+            local moreH = lineH + rowsGap
+            local out, count, gained = rowsToHide(rows, excess + moreH, importance, heightOf)
+            hidden[section] = { rows = out, count = count }
+            excess = excess - gained + moreH
         end
 
-        height = math.max(headerH + pad, y + pad)
-    elseif bodyVisible and config.compact then
+        if excess > 0 then
+            shorten("injuries", snapshot.damagedParts,
+                function(part) return 100 - part.health end,
+                function(part) return (#part.tags > 0 and lineH * 2 or lineH) + rowsGap end)
+            shorten("effects", snapshot.effects,
+                function(effect) return effect.severity end,
+                function() return lineH + rowsGap end)
+            layoutRows()
+            fits = height <= self:getMaxHeight()
+        end
+    elseif bodyVisible and compact then
         for i = 1, #compactItems do
             local item = compactItems[i]
             if item.tooltipTitle then
@@ -820,9 +955,7 @@ function LatteNightHealthWidget:rebuildLayout()
     self.tooltipRects = tooltipRects
 
     self:setHeight(math.max(headerH, height))
-    self:applyPosition()
-    self.layoutDirty = false
-    self.resolutionDirty = false
+    return fits
 end
 
 local function drawTrendArrow(widget, x, y, size, up, r, g, b)

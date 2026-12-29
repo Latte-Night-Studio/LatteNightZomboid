@@ -510,13 +510,22 @@ def run_client(mods, game, timeout, language, size):
             time.sleep(0.1)
         return False
 
-    def leave_loading_screen(text):
+    def mouse(*actions):
+        subprocess.run(["xdotool", *actions], env=dict(os.environ, DISPLAY=f":{display}"),
+                       stderr=subprocess.DEVNULL)
+
+    done_actions = 0
+
+    def use_mouse(text):
+        nonlocal done_actions
         # "Click to start" polls the button once per frame, so hold it a while.
         if "game loading took" in text and "LNZTEST" not in text:
-            env = dict(os.environ, DISPLAY=f":{display}")
-            subprocess.run(["xdotool", "mousemove", str(width // 2), str(height // 2),
-                            "mousedown", "1", "sleep", "0.7", "mouseup", "1"],
-                           env=env, stderr=subprocess.DEVNULL)
+            mouse("mousemove", str(width // 2), str(height // 2),
+                  "mousedown", "1", "sleep", "0.7", "mouseup", "1")
+        wanted = re.findall(r"LNZTEST mouse ([a-z0-9. ]+)", text)
+        for actions in wanted[done_actions:]:
+            mouse(*actions.split())
+        done_actions = len(wanted)
 
     with log_path.open("w") as log, (user / "screen.txt").open("w") as noise:
         try:
@@ -537,7 +546,7 @@ def run_client(mods, game, timeout, language, size):
             env.pop("WAYLAND_DISPLAY", None)
             env.update(DISPLAY=f":{display}", XDG_SESSION_TYPE="x11")
             client = start(command, log, cwd=game, env=env)
-            wait_for(log_path, "LNZTEST done client", client, timeout, leave_loading_screen)
+            wait_for(log_path, "LNZTEST done client", client, timeout, use_mouse)
             time.sleep(2)
         finally:
             for process in (client, screen, compositor):
@@ -615,11 +624,14 @@ def cmd_selftest(args):
             edit(mods / "LatteNightZomboidWeights/42/media/lua/shared/LatteNightWeights.lua",
                  "scriptItem:setActualWeight(weight)",
                  'scriptItem:setActualWeight(fullType == "Base.Axe" and 77 or weight)')
+            edit(mods / "LatteNightZomboidWeights/42/media/lua/shared/LatteNightWeights.lua",
+                 "LatteNightWeights.weights = {", 'LatteNightWeights.weights = {\n    ["Base.Mov_Toaster"] = 1.65,')
         rep = run_server(MODS, game, args.timeout, plant)
         caught("Lua runtime error", rep, "PlantRuntime.lua:2")
         caught("Lua syntax error", rep, "PlantSyntax.lua")
         caught("Lua error inside an event", rep, "PlantEvent.lua:3")
         caught("wrong item weight", rep, "Base.Axe want")
+        caught("weight that furniture ignores", rep, "Base.Mov_Toaster want")
 
     print(paint("bold", "\nSelftest"))
     for hit, name in results:

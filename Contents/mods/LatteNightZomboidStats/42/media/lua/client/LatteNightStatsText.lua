@@ -67,6 +67,7 @@ local EN = {
     NoEffects = "No active effects",
     NoInjuries = "No injuries",
     NoSections = "All sections are hidden",
+    MoreRows = "and %1 more",
 
     EffectsBleeding = "Bleeding",
     EffectsFracture = "Fracture",

@@ -53,6 +53,8 @@ function LatteNightStats.createWidget(player, playerNum)
     widget:initialise()
     widget:addToUIManager()
     widget:setVisible(true)
+    -- Moodle descriptions open over the HUD's place, windows may cover it too.
+    widget:backMost()
     LatteNightStats.widgets[playerNum] = widget
     return widget
 end
