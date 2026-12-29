@@ -101,7 +101,7 @@ local EN = {
     TooltipNausea = "Nausea from food poisoning or illness.",
     TooltipSickness = "Sickness from infection, bad food or harsh conditions.",
     TooltipIntoxication = "Intoxication from alcohol or medication.",
-    TooltipTemperature = "Body temperature. Normal is about 37 °C.",
+    TooltipTemperature = "Body temperature. Normal is about 37 \194\176C.",
     TooltipWetness = "Body wetness. 0% is dry, 100% is soaked.",
     TooltipEffects = "Bleeding, wounds, fractures and other negative effects.",
 }
@@ -109,7 +109,8 @@ local EN = {
 function LatteNightStatsText.get(name, ...)
     local fallback = EN[name] or name
     local key = "UI_LNS_" .. name
-    local value = getText(key)
+    -- The game rewrites %1 to its own format, so it must get the arguments.
+    local value = getText(key, ...)
     if not value or value == "" or value == key then
         value = fallback
     end

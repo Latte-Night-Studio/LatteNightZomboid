@@ -30,6 +30,10 @@ P.SECTION_TITLE = {
 
 local MOODLE_ICON_DIR = "media/ui/Moodles/32/"
 
+-- The game's Lua compiler stores one byte per source character, so a literal
+-- degree sign turns into "?". Its UTF-8 bytes have to be spelled out.
+local CELSIUS = "\194\176C"
+
 local SCALAR_DEFS = {
     {
         id = "health", section = "health", kind = "health",
@@ -339,7 +343,7 @@ function P.collect(player)
                 metric = 0,
                 bar = 0,
                 percent = 0,
-                text = def.kind == "temperature" and "0.0°C" or "0%",
+                text = def.kind == "temperature" and "0.0" .. CELSIUS or "0%",
                 warn = true,
                 crit = true,
                 severity = 1,
@@ -427,7 +431,7 @@ function P.collect(player)
         local percent = normalized * 100
         local text
         if def.kind == "temperature" then
-            text = string.format("%.1f°C", raw)
+            text = string.format("%.1f", raw) .. CELSIUS
         else
             text = string.format("%d%%", math.floor(percent + 0.5))
         end

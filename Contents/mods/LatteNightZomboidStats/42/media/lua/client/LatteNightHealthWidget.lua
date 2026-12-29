@@ -284,7 +284,8 @@ function LatteNightHealthWidget:hasOpenWindows()
         local fn = checks[i]
         if fn then
             local ok, win = pcall(fn, playerNum)
-            if ok and win then
+            -- The inventory and loot bars stay on screen while collapsed.
+            if ok and win and not win.isCollapsed then
                 local visible = false
                 if win.isReallyVisible then
                     local okV, result = pcall(win.isReallyVisible, win)
@@ -1118,6 +1119,8 @@ function LatteNightHealthWidget:toggleSettings()
         self.settingsPanel = LatteNightStatsSettingsPanel:new(self.config, self)
         self.settingsPanel:initialise()
         self.settingsPanel:addToUIManager()
+        -- A new panel starts out visible, and open() centres only a hidden one.
+        self.settingsPanel:setVisible(false)
     end
     self.settingsPanel:open()
 end
